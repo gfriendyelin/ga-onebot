@@ -1,9 +1,14 @@
 FROM node:24-bookworm AS plugin
 WORKDIR /build
 ENV npm_config_registry=https://registry.npmjs.org npm_config_replace_registry_host=always
-RUN git clone --depth=1 --branch v1.1.9 https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol.git . \
-    && test "$(git rev-parse HEAD)" = 067d1655c642bddc8227212e516668dad2a16412 \
+COPY upstream.lock /tmp/upstream.lock
+RUN revision="$(cat /tmp/upstream.lock)" && echo "$revision" | grep -Ex '[0-9a-f]{40}' \
+    && test "${#revision}" = 40 && git init -q \
+    && git fetch --depth=1 --no-tags https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol.git "$revision" \
+    && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$revision" \
     && npm ci --ignore-scripts --no-audit --no-fund
+COPY scripts/native-check.mjs /tmp/native-check.mjs
+RUN --network=none node /tmp/native-check.mjs
 COPY plugin/src/ ./src/
 COPY plugin/test/ ./test/
 RUN test -f test/unit/qqProtocol/qsignCleanup.test.ts \

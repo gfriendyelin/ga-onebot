@@ -9,6 +9,17 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/docker.yml
+!/.github/workflows/upstream-sync.yml
+!/.github/workflows/qsign-compat.yml
+!/.github/CODEOWNERS
+!/upstream.lock
+!/scripts/
+!/scripts/*.mjs
+!/test/
+!/test/*.test.mjs
+!/docs/
+!/docs/qsign-integration/
+!/docs/qsign-integration/*.md
 !/docker/
 !/docker/*.mjs
 !/docker/*.sh
