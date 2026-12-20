@@ -37,15 +37,32 @@ jobs:
               -v ga-smoke:/app/llbot/data "$IMAGE:sha-$GITHUB_SHA" \
               --input-type=module < docker/smoke.mjs
           done
+      - name: Save the tested single-platform image
+        run: |
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:b5.3"
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:latest"
+          docker save --platform linux/amd64 "$IMAGE:b5.3" "$IMAGE:sha-$GITHUB_SHA" | gzip -1 > ga-onebot.tar.gz
+          gzip -t ga-onebot.tar.gz
+          sha256sum ga-onebot.tar.gz > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Store an offline Docker archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ga-onebot-linux-amd64
+          path: |
+            ga-onebot.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
       - name: Publish verified image to GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          docker push "$IMAGE:sha-$GITHUB_SHA"
-          for tag in b5.3 latest; do
-            docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
+          for tag in "sha-$GITHUB_SHA" b5.3 latest; do
+            docker push --platform linux/amd64 "$IMAGE:$tag"
+            docker manifest inspect "$IMAGE:$tag" > /dev/null
           done
           echo "Verified image \`$IMAGE:sha-$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"

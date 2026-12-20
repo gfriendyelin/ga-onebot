@@ -32,7 +32,14 @@ docker compose logs -f ga-onebot
 
 [Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用同一数据卷离线启动两次，检查 QSign 健康探测、WebUI 和正常退出。通过后将 `b5.3`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
 
-本地构建可使用以下命令。
+每次通过容器检查后，工作流会先上传 `ga-onebot-linux-amd64` 离线包到本次运行的 Artifacts，保留 14 天。下载并解压后，可在文件所在目录校验和导入镜像。
+
+```sh
+sha256sum -c SHA256SUMS
+docker load -i ga-onebot.tar.gz
+```
+
+导入后可在配置好 `.env` 的 Compose 目录执行 `docker compose up -d --pull never`。本地构建可使用以下命令。
 
 ```sh
 docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.3 .
