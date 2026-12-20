@@ -1,0 +1,166 @@
+import { createHash } from 'node:crypto'
+import { SigningError } from '../signing/types'
+import type { ChannelSendRequest, ConnectionStamp } from '../signing/types'
+import { limits } from './config'
+import { bounded, monotonicNow } from './deadline'
+import { keyCommands, reportCommand } from './types'
+import type { ChannelEvent } from './types'
+
+interface RecordEntry {
+  event?: ChannelEvent
+  fingerprint: string
+  state: 'deferred' | 'queued' | 'active' | 'done'
+  deadline: number
+}
+
+export function createChannelManager(options: {
+  stamp: ConnectionStamp
+  authenticated: boolean
+  send: (request: ChannelSendRequest) => Promise<Buffer>
+  complete: (event: ChannelEvent, response: Buffer | null, deadline: number, signal: AbortSignal) => Promise<ChannelEvent[]>
+  fail: (error: SigningError) => void
+  now?: () => number
+}) {
+  const now = options.now ?? monotonicNow
+  const records = new Map<number, RecordEntry>()
+  const waiters = new Set<() => void>()
+  const controller = new AbortController()
+  let authenticated = options.authenticated
+  let active = 0
+  let settling = false
+  let stopped = false
+  let fatal: SigningError | undefined
+  let barrierDeadline = Infinity
+  const pending = () => [...records.values()].filter(record => record.state !== 'done').length
+  const notify = () => { for (const waiter of [...waiters]) waiter() }
+  const stop = (error: SigningError) => {
+    if (stopped) return
+    stopped = true
+    fatal = error
+    controller.abort()
+    notify()
+  }
+  const fail = (error: SigningError) => { stop(error); options.fail(error) }
+  const guard = () => {
+    if (stopped) throw fatal ?? new SigningError('STALE_CONTEXT', 'QSign channel is closed', 'new-attempt')
+  }
+
+  function enqueue(events: readonly ChannelEvent[]) {
+    guard()
+    const batch = new Map<number, RecordEntry>()
+    const deferred = !settling && !authenticated && events.some(event => keyCommands.has(event.command))
+    for (const event of events) {
+      const fingerprint = createHash('sha256').update(event.command).update('\0').update(event.body).digest('hex')
+      const existing = batch.get(event.id) ?? records.get(event.id)
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel identifier conflict', 'operator-recovery')
+        continue
+      }
+      batch.set(event.id, { event: { ...event, body: Buffer.from(event.body) }, fingerprint, state: deferred ? 'deferred' : 'queued', deadline: deferred ? Infinity : Math.min(now() + limits.channelTimeoutMs, barrierDeadline) })
+    }
+    if (pending() + batch.size > limits.channelPending || records.size + batch.size > limits.channelHistory) {
+      throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel capacity exceeded', 'operator-recovery')
+    }
+    for (const [id, record] of batch) records.set(id, record)
+    queueMicrotask(pump)
+  }
+
+  async function execute(record: RecordEntry) {
+    const event = record.event!
+    let response: Buffer | null = null
+    let failed = false
+    const deadline = Math.min(record.deadline, barrierDeadline)
+    try {
+      const known = keyCommands.has(event.command) || event.command === reportCommand
+      if (!known) failed = true
+      // Only unsent pre-login work can be cancelled. In-flight sends keep their real result.
+      else if (!(settling && !authenticated)) {
+        try {
+          response = await bounded(signal => options.send({
+            command: event.command, body: Buffer.from(event.body),
+            protocol: authenticated ? 12 : 13, encryption: authenticated ? 'd2' : 'empty',
+            stamp: options.stamp, deadlineAt: deadline, signal,
+          }), deadline, [controller.signal], now)
+          if (!Buffer.isBuffer(response) || response.length > limits.bodyBytes) { response = null; failed = true }
+        } catch { failed = true; response = null }
+      }
+      guard()
+      const completionDeadline = failed ? Math.min(now() + limits.channelTimeoutMs, barrierDeadline) : deadline
+      const next = await options.complete(event, response, completionDeadline, controller.signal)
+      guard()
+      record.state = 'done'
+      record.event = undefined
+      if (failed) throw new SigningError('CHANNEL_FAILED', 'QSign channel exchange failed', 'operator-recovery')
+      enqueue(next)
+    } catch (error) {
+      if (!stopped) fail(error instanceof SigningError ? error : new SigningError('CHANNEL_FAILED', 'QSign channel exchange failed', 'operator-recovery'))
+    } finally {
+      active--
+      notify()
+      pump()
+    }
+  }
+
+  function pump() {
+    if (stopped) return
+    for (const record of records.values()) {
+      if (active >= limits.channelActive) break
+      if (record.state !== 'queued') continue
+      record.state = 'active'
+      active++
+      void execute(record)
+    }
+    notify()
+  }
+
+  return {
+    get pending() { return pending() },
+    get deferred() { return [...records.values()].filter(record => record.state === 'deferred').length },
+    enqueue,
+    prepareShutdown(deadline: number) {
+      guard()
+      settling = true
+      barrierDeadline = Math.min(barrierDeadline, deadline)
+      for (const record of records.values()) {
+        if (record.state === 'deferred') {
+          record.state = 'queued'
+          record.deadline = barrierDeadline
+        }
+      }
+      queueMicrotask(pump)
+    },
+    authenticate(deadline: number) {
+      guard()
+      authenticated = true
+      barrierDeadline = Math.min(barrierDeadline, deadline)
+      for (const record of records.values()) {
+        if (record.state === 'deferred') { record.state = 'queued'; record.deadline = Math.min(now() + limits.channelTimeoutMs, deadline) }
+      }
+      queueMicrotask(pump)
+    },
+    registered() { barrierDeadline = Infinity },
+    async drain(deadline: number) {
+      try {
+        await bounded(signal => new Promise<void>((resolve, reject) => {
+          const finish = () => {
+            if (!stopped && pending() && !signal.aborted) return
+            waiters.delete(finish)
+            signal.removeEventListener('abort', finish)
+            if (fatal) reject(fatal)
+            else if (signal.aborted) reject(new SigningError('DEADLINE_EXCEEDED', 'QSign channel barrier exceeded', 'operator-recovery'))
+            else resolve()
+          }
+          waiters.add(finish)
+          signal.addEventListener('abort', finish, { once: true })
+          finish()
+        }), deadline, [controller.signal], now)
+      } catch (error) {
+        if (!stopped) fail(new SigningError('DEADLINE_EXCEEDED', 'QSign channel barrier exceeded', 'operator-recovery'))
+        throw fatal ?? error
+      }
+    },
+    close() { stop(new SigningError('STALE_CONTEXT', 'QSign channel is closed', 'new-attempt')) },
+  }
+}
+
+export type ChannelManager = ReturnType<typeof createChannelManager>

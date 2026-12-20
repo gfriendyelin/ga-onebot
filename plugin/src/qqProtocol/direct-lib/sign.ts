@@ -1,0 +1,734 @@
+import { performance } from 'node:perf_hooks'
+import { getLogger, isDebugEnabled } from '../../support/logger'
+import { getActiveProfile, type ProtocolProfile } from './profiles'
+import { getCdn, getProtocol } from '../../support/utils/environment'
+import { loadMachineGuidSync } from './machineGuid'
+import { device32FromGuid } from './watch/device32'
+import { loadWatchDevice } from './watch/qimei'
+import { getMacosDevice } from './macosDevice'
+import { getMobileDevice } from './mobile/device'
+import { getWindowsQimei } from './windowsDevice'
+import { getNativeAddon } from '../../native'
+import type { SignLog } from '../../native/sign-types'
+import { nativeRelay, nativeWasInitialized } from '../../native/relay'
+import { createNativeSignBackend } from './signing/native-backend'
+import { createSigningRuntime } from './signing/runtime'
+import type { NativeSignSetupOptions, SignResult, SigningStatus } from './signing/types'
+
+export type { SignResult } from './signing/types'
+
+const logger = getLogger('sign')
+const roundMs = (ms: number) => Math.round(ms * 10) / 10
+const roundMB = (bytes: number) => Math.round((bytes / 1048576) * 10) / 10
+
+export interface PreflightLogger {
+  info: (...args: unknown[]) => void
+  warn: (...args: unknown[]) => void
+  error: (...args: unknown[]) => void
+}
+
+let inited = false
+let initError: Error
+// Bound in setupSign along with the relay: to the one client of the process (direct.ts)
+let reportRefusal: (detail: string) => void = () => {}
+
+const signingRuntime = createSigningRuntime(createNativeSignBackend({
+  init: setupNativeSign,
+  sign: request => requestNativeSign(
+    request.cmd, request.src, request.seq, request.guid, request.qua, request.uin, request.protocolToken12B,
+  ),
+}))
+
+export function setupSign(opts: NativeSignSetupOptions): Promise<void> {
+  return signingRuntime.init(opts)
+}
+
+export function getSignStatus(): SigningStatus {
+  return signingRuntime.status()
+}
+
+async function setupNativeSign(opts: NativeSignSetupOptions): Promise<void> {
+  if (opts.machineGuid.length !== 16) {
+    throw new Error(`setupSign expected 16B machineGuid, got ${opts.machineGuid.length}B`)
+  }
+  if (opts.onRefused) reportRefusal = opts.onRefused
+  const startedAt = performance.now()
+  const cpuStart = process.cpuUsage()
+  const rssStart = process.memoryUsage().rss
+  logger.info(`[Sign] 开始初始化原生签名服务 (cdn=${opts.cdn ?? 'cf'}, hasUin=${Boolean(opts.uin)})`)
+  try {
+    const tLoad0 = performance.now()
+    const native = getNativeAddon()
+    const addonLoadMs = roundMs(performance.now() - tLoad0)
+    const relay = nativeRelay(native, opts.sendPacket, opts.logger ?? defaultLogger)
+    const tInit0 = performance.now()
+    await native.init(
+      {
+        botVersion: opts.botVersion,
+        authToken: opts.authToken,
+        machineGuidHex: opts.machineGuid.toString('hex'),
+        uin: opts.uin,
+        cdn: opts.cdn,
+      },
+      packet => relay.sendPacket(packet),
+      log => relay.logger(log),
+    )
+    const initMs = roundMs(performance.now() - tInit0)
+    relay.initialized = true
+    inited = true
+    const totalMs = roundMs(performance.now() - startedAt)
+    const cpu = process.cpuUsage(cpuStart)
+    const rssDelta = roundMB(process.memoryUsage().rss - rssStart)
+    logger.info(
+      `[Sign] 原生签名服务初始化完成: total=${totalMs}ms (addonLoad=${addonLoadMs}ms, init=${initMs}ms, ` +
+      `cpuUser=${roundMs(cpu.user / 1000)}ms, cpuSys=${roundMs(cpu.system / 1000)}ms, rssDelta=${rssDelta >= 0 ? '+' : ''}${rssDelta}MB)`,
+    )
+  } catch (error) {
+    const totalMs = roundMs(performance.now() - startedAt)
+    const cpu = process.cpuUsage(cpuStart)
+    logger.warn(
+      `[Sign] 原生签名服务初始化失败: total=${totalMs}ms (cpuUser=${roundMs(cpu.user / 1000)}ms, cpuSys=${roundMs(cpu.system / 1000)}ms)`,
+    )
+    initError = error as Error
+    throw error
+  }
+}
+
+export function setSignMachineGuid(guid: Buffer): void {
+  if (guid.length !== 16) {
+    logger.warn(`[Sign] setSignMachineGuid expected 16B GUID, got ${guid.length}B -- skip`)
+    return
+  }
+  if (!inited) return
+  const { setMachineGuid } = getNativeAddon()
+  if (typeof setMachineGuid !== 'function') {
+    logger.warn('[Sign] LuckyLillia.NTQQ.node 未导出 setMachineGuid (老版 .node), GUID 切换不会生效.')
+    return
+  }
+  try {
+    setMachineGuid(guid.toString('hex'))
+  } catch (e) {
+    logger.warn(`[Sign] setMachineGuid failed: ${(e as Error).message}`)
+  }
+}
+
+function defaultLogger(log: SignLog): void {
+  const out = log.level === 'error' ? logger.error : logger.warn
+  out(`[Sign/${log.level}] ${log.message}`)
+}
+
+export async function updateAuthToken(authToken: string): Promise<void> {
+  const native = getNativeAddon()
+  if (inited || nativeWasInitialized(native)) await native.setAuthToken(authToken)
+}
+
+export async function preflightSign(
+  logger: PreflightLogger = console,
+): Promise<string | null> {
+  if (!inited) return 'sign not initialized'
+
+  let reason: string | null
+  try {
+    reason = await getNativeAddon().preflight()
+  } catch (e) {
+    const msg = (e as Error).message
+    logger.error(`[Sign Preflight] native call failed: ${msg}`)
+    return `native: ${msg}`
+  }
+  if (!reason) return null
+  logger.error(`[Sign Preflight] ${reason}`)
+  return reason
+}
+
+const SIGN_LOG_BODY_BYTES = 512
+
+export async function requestSign(
+  cmd: string,
+  src: Buffer,
+  seq: number,
+  guid?: Buffer,
+  qua?: string,
+  uin?: number,
+  protocolToken12B?: string,
+): Promise<SignResult | null> {
+  return signingRuntime.sign({ cmd, src, seq, guid, qua, uin, protocolToken12B })
+}
+
+async function requestNativeSign(
+  cmd: string,
+  src: Buffer,
+  seq: number,
+  guid?: Buffer,
+  qua?: string,
+  uin?: number,
+  protocolToken12B?: string,
+): Promise<SignResult | null> {
+  if (!inited) {
+    if (initError) {
+      const { message } = initError as Error
+      logger.error(`[Sign] sign 未初始化, ${message}`)
+    } else {
+      logger.error('[Sign] sign 未初始化')
+    }
+    return null
+  }
+
+  const guidHex = guid?.toString('hex') ?? ''
+  // watch 的 sign 绑设备: device32 从 machine guid 派生, 跟 wtlogin 是同一台设备
+  const device32Hex = getActiveProfile().family === 'watch'
+    ? device32FromGuid(loadMachineGuidSync()).toString('hex')
+    : undefined
+
+  // 调用前打, native 抛错时也留得下现场
+  if (isDebugEnabled()) {
+    const cut = src.length > SIGN_LOG_BODY_BYTES ? ` (前 ${SIGN_LOG_BODY_BYTES}B)` : ''
+    logger.debug(
+      `[sign req] ${cmd} seq=${seq} uin=${uin ?? 0} qua=${qua ?? ''} guid=${guidHex}` +
+        ` deviceToken=${protocolToken12B ? '"' + protocolToken12B + '"' : '<empty>'}` +
+        (device32Hex ? ` device32=${device32Hex}` : '') +
+        ` body=${src.length}B${cut} hex=%h`,
+      src.subarray(0, SIGN_LOG_BODY_BYTES),
+    )
+  }
+
+  try {
+    const r = await getNativeAddon().signRequest({
+      cmd,
+      bodyHex: src.toString('hex'),
+      seq,
+      guidHex,
+      qua: qua ?? '',
+      uin: uin ?? 0,
+      protocolTokenHex: protocolToken12B
+        ? Buffer.from(protocolToken12B, 'utf-8').toString('hex')
+        : '',
+      device32Hex,
+    })
+    if (isDebugEnabled()) {
+      logger.debug(
+        `[sign resp] ${cmd} seq=${seq} sign=${r.sign.length}B hex=%h token=${r.token.length}B hex=%h extra=${r.extra.length}B hex=%h`,
+        r.sign,
+        r.token,
+        r.extra,
+      )
+    }
+    return { sign: r.sign, token: r.token, extra: r.extra }
+  } catch (e) {
+    formatNativeSignError(cmd, qua, e as Error)
+    return null
+  }
+}
+
+/** native 没解析到 TTL 时返 0, 直接用就是立刻过期, 每 30s 打一次 ESK */
+const DEFAULT_TOKEN_TTL_SECS = 24 * 60 * 60
+
+/** macOS ESK result: token1 plus the channel keys that A2+SA2 reuse after login. */
+export interface MacosEskState {
+  /** 登录前的 deviceToken */
+  token: string
+  ttlSecs: number
+  /** Epoch ms; 过期要重跑 ESK */
+  expiresAt: number
+}
+
+export interface AcquireSignTokenOpts {
+  guid?: Buffer
+  currentToken?: string
+}
+
+export async function acquireSignToken(
+  uin: number,
+  qua: string,
+  macosEsk?: MacosEskState | null,
+  opts?: AcquireSignTokenOpts,
+): Promise<{ token: string; ttlSecs: number }> {
+  if (!inited) throw new Error('sign not initialized')
+  switch (getProtocol()) {
+    case 'macos':
+      // Given a live ESK only A2+SA2 run; without one (the client's ESK failed) all three steps run.
+      return macosEsk ? acquireMacosA2Token(qua, macosEsk) : acquireMacosSignToken(qua)
+    case 'linux':
+      return acquireLinuxSignToken(uin, qua)
+    case 'windows': {
+      const proxy = getNativeAddon()
+      if (typeof proxy.getWindowsEskToken !== 'function') {
+        throw new Error('原生模块缺少 getWindowsEskToken，请更新 LuckyLillia.NTQQ.node')
+      }
+      const guid = opts?.guid ?? loadMachineGuidSync()
+      const qimei36 = await getWindowsQimei(guid)
+      const result = await proxy.getWindowsEskToken({ guidHex: guid.toString('hex'), qimei36, qua, uin })
+      return { token: result.token, ttlSecs: result.ttlSecs || DEFAULT_TOKEN_TTL_SECS }
+    }
+    case 'ipad':
+    case 'iphone':
+    case 'harmonypad':
+    case 'harmony':
+      return acquireMobileSignToken(macosEsk, opts)
+    case 'watch':
+      return acquireWatchSignToken(qua, macosEsk, opts)
+    default:
+      return acquireViaManager(uin, qua)
+  }
+}
+
+/** 经 manager 组包 / 解包的老路 (manager /api/sign/token/{build-request,decrypt-response})。 */
+async function acquireViaManager(uin: number, qua: string): Promise<{ token: string; ttlSecs: number }> {
+  const r = await getNativeAddon().acquireSignToken({ uin, qua })
+  return { token: r.token.toString('utf-8'), ttlSecs: DEFAULT_TOKEN_TTL_SECS }
+}
+
+let warnedStaleLinuxNode = false
+
+/**
+ * ESK -> SA 在原生模块本地组包解包, 省掉经 manager 的两趟 HTTP。device_pb 必须用 SDK 初始化时采的那份:
+ * 服务端会交叉校验。老 .node 没有 getLinuxSAToken 时退回经 manager
+ */
+async function acquireLinuxSignToken(uin: number, qua: string): Promise<{ token: string; ttlSecs: number }> {
+  const proxy = getNativeAddon()
+  if (typeof proxy.getLinuxSAToken !== 'function') {
+    if (!warnedStaleLinuxNode) {
+      warnedStaleLinuxNode = true
+      logger.warn('[SignToken] LuckyLillia.NTQQ.node 过旧 (缺 getLinuxSAToken), 暂退回经 manager 取 token; 请重新 build 并 sync:plugin')
+    }
+    return acquireViaManager(uin, qua)
+  }
+  const r = await proxy.getLinuxSAToken({ qua })
+  // 采样 ESK 内层的候选时间戳, 攒样本判断哪个是 token 到期 (不参与过期计算)
+  const nowS = Math.floor(Date.now() / 1000)
+  const f3 = r.eskInnerF3 ?? 0
+  const f4Ts = r.eskInnerTokenTs ?? 0
+  logger.info(
+    `[esk-inner-sample] now=${nowS} outerTtl=${r.ttlSecs} f2=${r.eskInnerF2 ?? 0} ` +
+      `f3=${f3} (f3-now=${f3 ? Math.round(f3 - nowS) : 0}) ` +
+      `f4Ts=${f4Ts} (f4Ts-now=${f4Ts ? Math.round(f4Ts - nowS) : 0})`,
+  )
+  return { token: r.token, ttlSecs: r.ttlSecs || DEFAULT_TOKEN_TTL_SECS }
+}
+
+let warnedNoSsoReport = false
+
+export async function startLinuxSsoReport(args: { qua: string; guidHex: string; uin: string }): Promise<void> {
+  if (!inited) return
+  const proxy = getNativeAddon()
+  if (typeof proxy.startSsoReportLinux !== 'function') {
+    if (!warnedNoSsoReport) {
+      warnedNoSsoReport = true
+      logger.warn('[SsoReport] LuckyLillia.NTQQ.node 过旧 (缺 startSsoReportLinux), 跳过 o3 遥测; 请重新 build 并 sync:plugin')
+    }
+    return
+  }
+  try {
+    await proxy.startSsoReportLinux({ qua: args.qua, guidHex: args.guidHex, uin: args.uin })
+    logger.info('[SsoReport] Linux o3 遥测循环已启动')
+  } catch (e) {
+    logger.warn(`[SsoReport] 启动失败: ${(e as Error).message}`)
+  }
+}
+
+export function stopLinuxSsoReport(): void {
+  if (!inited) return
+  const { stopSsoReport } = getNativeAddon()
+  if (typeof stopSsoReport !== 'function') return
+  try {
+    stopSsoReport()
+  } catch (e) {
+    logger.warn(`[SsoReport] 停止失败: ${(e as Error).message}`)
+  }
+}
+
+/** 老 .node 没有 buildXwidBody 时返 null */
+export function buildLinuxXwidBody(qua: string, reportId?: string): Buffer | null {
+  if (!inited) return null
+  const proxy = getNativeAddon()
+  if (typeof proxy.buildXwidBody !== 'function') return null
+  try {
+    return proxy.buildXwidBody(qua, reportId ?? null)
+  } catch (e) {
+    logger.warn(`[xwid-burst] buildXwidBody 失败: ${(e as Error).message}`)
+    return null
+  }
+}
+
+let warnedNoMacosSsoReport = false
+
+export async function startMacosSsoReport(args: { guidHex: string; qimei36: string; uin: string; appDir?: string }): Promise<void> {
+  if (!inited) return
+  const proxy = getNativeAddon()
+  if (typeof proxy.startSsoReportMacos !== 'function') {
+    if (!warnedNoMacosSsoReport) {
+      warnedNoMacosSsoReport = true
+      logger.warn('[SsoReport] LuckyLillia.NTQQ.node 过旧 (缺 startSsoReportMacos), 跳过 macOS o3 遥测; 重新 build + sync:plugin')
+    }
+    return
+  }
+  try {
+    await proxy.startSsoReportMacos({ guidHex: args.guidHex, qimei36: args.qimei36, uin: args.uin, appDir: args.appDir })
+  } catch (e) {
+    logger.warn(`[SsoReport] macOS 启动失败: ${(e as Error).message}`)
+  }
+}
+
+export interface MacosEasyLoginTickets {
+  d2Hex: string
+  d2KeyHex: string
+  tgtHex: string
+  a1106Hex: string
+}
+
+/** 失败或老 .node 返 null */
+export async function macosEasyLogin(args: {
+  uin: string; guidHex: string; a1106Hex: string; seedHex: string; qua: string; q36?: string
+}): Promise<MacosEasyLoginTickets | null> {
+  if (!inited) return null
+  const proxy = getNativeAddon()
+  if (typeof proxy.macosEasyLogin !== 'function') {
+    logger.warn('[EasyLogin] LuckyLillia.NTQQ.node 过旧 (缺 macosEasyLogin), 回退直接恢复; 重新 build + sync:plugin')
+    return null
+  }
+  try {
+    const r = await proxy.macosEasyLogin(args)
+    if (!r.success) return null
+    return { d2Hex: r.d2Hex, d2KeyHex: r.d2KeyHex, tgtHex: r.tgtHex, a1106Hex: r.a1106Hex }
+  } catch (e) {
+    logger.warn(`[EasyLogin] 失败: ${(e as Error).message}`)
+    return null
+  }
+}
+
+/** 老 .node 没有 signXwidBurst 时返 null */
+export async function signLinuxXwidBurst(args: {
+  cmd: string; bodyHex: string; seq: number; guidHex: string; qua: string; uin: number; protocolTokenHex: string
+}, count: number): Promise<SignResult[] | null> {
+  if (!inited || count <= 0) return null
+  const proxy = getNativeAddon()
+  if (typeof proxy.signXwidBurst !== 'function') return null
+  try {
+    const arr = await proxy.signXwidBurst(args, count)
+    return arr.map((r) => ({ sign: r.sign, token: r.token, extra: r.extra }))
+  } catch (e) {
+    logger.warn(`[xwid-burst] signXwidBurst 失败: ${(e as Error).message}`)
+    return null
+  }
+}
+
+/**
+ * 三步全跑的兜底路径, 正常是 acquireMacosEskOnly (登录前) + acquireMacosA2Token (登录后)。A2Establish 的 token
+ * 为空就继续用 ESK 的通道; SA2 必须跟 A2Establish 传同一个 tsMs。拿不到 token 返空串而不是抛: sign 不依赖它
+ */
+async function acquireMacosSignToken(qua: string): Promise<{ token: string; ttlSecs: number }> {
+  ensureMacosO3Exports()
+  const proxy = getNativeAddon()
+  const { devicePbHex } = await getMacosDevice(qua)
+  const esk = await proxy.getMacosEskToken!({ devicePbHex, tsMs: Date.now() })
+  logger.debug(`[SignToken][macos] ESK token=${esk.token ? esk.token.length + 'B' : '空'} ttl=${esk.ttlSecs}s`)
+  const login = await proxy.getMacosLoginToken!({ devicePbHex, tsMs: Date.now() })
+  const token = login.token || esk.token
+  const ttlSecs = login.ttlSecs || esk.ttlSecs || DEFAULT_TOKEN_TTL_SECS
+  if (!token) {
+    logger.warn('[SignToken][macos] ESK + 业务 token 都没解出, 本轮用空 deviceToken')
+  }
+  return { token, ttlSecs }
+}
+
+function ensureMacosO3Exports(): void {
+  const proxy = getNativeAddon()
+  if (typeof proxy.getMacosEskToken !== 'function' || typeof proxy.getMacosLoginToken !== 'function') {
+    throw new Error('LuckyLillia.NTQQ.node 过旧 (缺 macOS o3 token 方法), 请重新 build 并 sync:plugin')
+  }
+}
+
+/** Real clients send ESK once per connection, before trans_emp; it is re-run on a new connection or once the TTL lapses. */
+export async function acquireMacosEskOnly(qua: string): Promise<MacosEskState> {
+  if (!inited) throw new Error('sign not initialized')
+  ensureMacosO3Exports()
+  const { devicePbHex } = await getMacosDevice(qua)
+  const esk = await getNativeAddon().getMacosEskToken!({ devicePbHex, tsMs: Date.now() })
+  const ttlSecs = esk.ttlSecs || DEFAULT_TOKEN_TTL_SECS
+  logger.debug(`[SignToken][macos] ESK token=${esk.token ? esk.token.length + 'B' : 'empty'} ttl=${ttlSecs}s`)
+  return { token: esk.token, ttlSecs, expiresAt: Date.now() + ttlSecs * 1000 }
+}
+
+/** A2Establish 建成就切到新通道, 否则沿用 ESK 通道 */
+async function acquireMacosA2Token(qua: string, esk: MacosEskState): Promise<{ token: string; ttlSecs: number }> {
+  ensureMacosO3Exports()
+  const { devicePbHex } = await getMacosDevice(qua)
+  const login = await getNativeAddon().getMacosLoginToken!({ devicePbHex, tsMs: Date.now() })
+  const token = login.token || esk.token
+  const ttlSecs = login.ttlSecs || esk.ttlSecs || DEFAULT_TOKEN_TTL_SECS
+  if (!token) {
+    logger.warn('[SignToken][macos] A2+SA2 都没解出 token, 本轮用空 deviceToken')
+  }
+  return { token, ttlSecs }
+}
+
+function ensureMobileO3Exports(): void {
+  const proxy = getNativeAddon()
+  if (typeof proxy.getMobileEskToken !== 'function' || typeof proxy.getMobileLoginToken !== 'function') {
+    throw new Error('LuckyLillia.NTQQ.node 过旧 (缺移动端 o3 token 方法), 请重新 build 并 sync:plugin')
+  }
+}
+
+/** Mobile (iOS / HarmonyOS): pre-login ESK runs inside native .node; channel keys never enter JS. */
+export async function acquireMobileEskOnly(profile: ProtocolProfile, guid: Buffer): Promise<MacosEskState> {
+  if (!inited) throw new Error('sign not initialized')
+  ensureMobileO3Exports()
+  const { devicePbHex } = await getMobileDevice(profile, guid)
+  const esk = await getNativeAddon().getMobileEskToken!({ devicePbHex, tsMs: Date.now() })
+  const ttlSecs = esk.ttlSecs || DEFAULT_TOKEN_TTL_SECS
+  logger.debug(`[SignToken][${profile.name}] ESK token=${esk.token ? esk.token.length + 'B' : 'empty'} ttl=${ttlSecs}s`)
+  return { token: esk.token, ttlSecs, expiresAt: Date.now() + ttlSecs * 1000 }
+}
+
+/** Mobile (iOS / HarmonyOS): post-login / renewal A2Establish + A2Access inside native .node. */
+async function acquireMobileSignToken(
+  esk?: MacosEskState | null,
+  opts?: AcquireSignTokenOpts,
+): Promise<{ token: string; ttlSecs: number }> {
+  ensureMobileO3Exports()
+  const proxy = getNativeAddon()
+  const profile = getActiveProfile()
+  const guid = opts?.guid ?? loadMachineGuidSync()
+  const { devicePbHex } = await getMobileDevice(profile, guid)
+
+  let eskToken = esk?.token ?? ''
+  let eskTtl = esk?.ttlSecs ?? 0
+  if (!esk) {
+    const fresh = await proxy.getMobileEskToken!({ devicePbHex, tsMs: Date.now() })
+    eskToken = fresh.token
+    eskTtl = fresh.ttlSecs
+    logger.debug(`[SignToken][${profile.name}] ESK token=${eskToken ? eskToken.length + 'B' : 'empty'} ttl=${eskTtl}s`)
+  }
+
+  const login = await proxy.getMobileLoginToken!({
+    devicePbHex,
+    currentToken: opts?.currentToken || eskToken || undefined,
+    tsMs: Date.now(),
+  })
+  const token = login.token || eskToken
+  const ttlSecs = login.ttlSecs || eskTtl || DEFAULT_TOKEN_TTL_SECS
+  if (!token) {
+    logger.warn(`[SignToken][${profile.name}] ESK + A2/SA2 都没解出 token, 本轮用空 deviceToken`)
+  }
+  return { token, ttlSecs }
+}
+
+/** Drop cached native mobile O3 channel when the TCP connection closes. */
+export function clearMobileO3Channel(): void {
+  if (!inited) return
+  const fn = getNativeAddon().clearMobileO3Channel
+  if (typeof fn !== 'function') return
+  try {
+    fn()
+  } catch {
+    // ignore
+  }
+}
+
+/** Watch 9.0.5: pre-login O3 cold start (ESK GetSecConf -> startup SsoReport -> ESK getToken). */
+export async function acquireWatchPreLoginO3(guid: Buffer, qua: string): Promise<MacosEskState | null> {
+  if (!inited) return null
+  const proxy = getNativeAddon()
+  if (typeof proxy.getWatchPreLoginO3 !== 'function') return null
+  const dev = await loadWatchDevice(guid)
+  const r = await proxy.getWatchPreLoginO3({
+    guidHex: dev.guidHex,
+    qimei36: dev.qimei36,
+    deviceName: dev.deviceName,
+    qua,
+  })
+  const ttlSecs = r.ttlSecs || DEFAULT_TOKEN_TTL_SECS
+  logger.debug(
+    `[SignToken][watch] pre-login O3 token=${r.token ? r.token.length + 'B' : 'empty'} ` +
+      `secConf=${r.secConfReceived} dynWhitelist=${r.dynamicWhitelist.length} ttl=${ttlSecs}s`,
+  )
+  return { token: r.token, ttlSecs, expiresAt: Date.now() + ttlSecs * 1000 }
+}
+
+/** Watch 9.0.5: post-login / renewal A2Establish + A2Access inside native .node. */
+async function acquireWatchSignToken(
+  qua: string,
+  esk?: MacosEskState | null,
+  opts?: AcquireSignTokenOpts,
+): Promise<{ token: string; ttlSecs: number }> {
+  const proxy = getNativeAddon()
+  if (typeof proxy.getWatchLoginToken !== 'function') {
+    throw new Error('原生模块缺少 getWatchLoginToken，请更新 LuckyLillia.NTQQ.node')
+  }
+  const guid = opts?.guid ?? loadMachineGuidSync()
+  const dev = await loadWatchDevice(guid)
+
+  let eskToken = esk?.token ?? ''
+  let eskTtl = esk?.ttlSecs ?? 0
+  if (!esk && typeof proxy.getWatchPreLoginO3 === 'function') {
+    const fresh = await proxy.getWatchPreLoginO3({
+      guidHex: dev.guidHex,
+      qimei36: dev.qimei36,
+      deviceName: dev.deviceName,
+      qua,
+    })
+    eskToken = fresh.token
+    eskTtl = fresh.ttlSecs
+  }
+
+  const login = await proxy.getWatchLoginToken({
+    guidHex: dev.guidHex,
+    qimei36: dev.qimei36,
+    deviceName: dev.deviceName,
+    qua,
+    currentToken: opts?.currentToken || eskToken || undefined,
+  })
+  const token = login.token || eskToken
+  const ttlSecs = login.ttlSecs || eskTtl || DEFAULT_TOKEN_TTL_SECS
+  return { token, ttlSecs }
+}
+
+/** Watch 9.0.5: build 42B salt42 in .node and request server-side TLV 0x544 (`810_9`) signing. */
+export async function computeWatchTlv544(
+  uin: number,
+  guid: Buffer,
+  qua: string,
+  subCmd: number = 0x09,
+): Promise<Buffer | null> {
+  if (!inited) return null
+  const proxy = getNativeAddon()
+  if (typeof proxy.computeWatchTlv544 !== 'function') return null
+  try {
+    const device32Hex = device32FromGuid(guid).toString('hex')
+    return await proxy.computeWatchTlv544({
+      uin,
+      guidHex: guid.toString('hex'),
+      device32Hex,
+      subCmd,
+      moduleId: subCmd === 0x0f ? '810_f' : '810_9',
+      qua,
+    })
+  } catch (e) {
+    logger.warn(`[Sign][watch] computeWatchTlv544 failed: ${(e as Error).message}`)
+    return null
+  }
+}
+
+/** Watch 9.0.5: start periodic 5h SsoReport host telemetry loop inside native .node. */
+export async function startWatchSsoReport(args: { qua: string; guidHex: string; qimei36?: string }): Promise<void> {
+  if (!inited) return
+  const proxy = getNativeAddon()
+  if (typeof proxy.startSsoReportWatch !== 'function') return
+  try {
+    await proxy.startSsoReportWatch(args)
+    logger.info('[SsoReport] Watch o3 遥测循环已启动')
+  } catch (e) {
+    logger.warn(`[SsoReport] Watch 启动失败: ${(e as Error).message}`)
+  }
+}
+
+/** Drop cached native Watch O3 channel when the TCP connection closes. */
+export function clearWatchO3Channel(): void {
+  if (!inited) return
+  const fn = getNativeAddon().clearWatchO3Channel
+  if (typeof fn !== 'function') return
+  try {
+    fn()
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 跟 sign 链路同一个 base_url。Error = 无法判定 (网络 / 5xx), watcher 会定时重试; native 侧 401/403 返
+ * 'invalid' 而不 exit。不依赖 sign init, 登录前也能用
+ */
+export async function validateAuthToken(token: string): Promise<'valid' | 'invalid' | number | Error> {
+  const t = token.trim()
+  if (!t) return 'invalid'
+  const cdn = getCdn()
+  const startedAt = performance.now()
+  const cpuStart = process.cpuUsage()
+  logger.info(`[Sign] 开始校验 auth_token (cdn=${cdn})`)
+  let addonLoadMs = 0
+  let proxy: ReturnType<typeof getNativeAddon>
+  try {
+    const tLoad0 = performance.now()
+    proxy = getNativeAddon()
+    addonLoadMs = roundMs(performance.now() - tLoad0)
+  } catch (e) {
+    const totalMs = roundMs(performance.now() - startedAt)
+    const cpu = process.cpuUsage(cpuStart)
+    logger.warn(
+      `[Sign] auth_token 校验中止 (加载原生模块失败): total=${totalMs}ms (cpuUser=${roundMs(cpu.user / 1000)}ms, cpuSys=${roundMs(cpu.system / 1000)}ms)`,
+    )
+    return e as Error
+  }
+  if (typeof proxy.validateAuthToken !== 'function') {
+    // 老 .node: 当网络错处理, 别误判 invalid
+    return new Error('LuckyLillia.NTQQ.node 过旧 (缺 validateAuthToken), 请重新 build 并 sync:plugin')
+  }
+  const tVerify0 = performance.now()
+  try {
+    const r = await proxy.validateAuthToken({ authToken: t, cdn })
+    const verifyMs = roundMs(performance.now() - tVerify0)
+    const totalMs = roundMs(performance.now() - startedAt)
+    const cpu = process.cpuUsage(cpuStart)
+    const outcome = r === 'valid' ? 'valid' : r === 'invalid' ? 'invalid' : 'retry'
+    logger.info(
+      `[Sign] auth_token 校验耗时: outcome=${outcome} total=${totalMs}ms (addonLoad=${addonLoadMs}ms, httpVerify=${verifyMs}ms, ` +
+      `cpuUser=${roundMs(cpu.user / 1000)}ms, cpuSys=${roundMs(cpu.system / 1000)}ms)`,
+    )
+    if (r === 'valid') return 'valid'
+    if (r === 'invalid') return 'invalid'
+    return new Error(r.startsWith('retry:') ? r.slice('retry:'.length) : r)
+  } catch (e) {
+    const verifyMs = roundMs(performance.now() - tVerify0)
+    const totalMs = roundMs(performance.now() - startedAt)
+    const cpu = process.cpuUsage(cpuStart)
+    logger.warn(
+      `[Sign] auth_token 校验异常: total=${totalMs}ms (addonLoad=${addonLoadMs}ms, httpVerify=${verifyMs}ms, ` +
+      `cpuUser=${roundMs(cpu.user / 1000)}ms, cpuSys=${roundMs(cpu.system / 1000)}ms)`,
+    )
+    return e as Error
+  }
+}
+
+function formatNativeSignError(cmd: string, qua: string | undefined, e: Error): void {
+  const msg = e.message
+  const m = /^http (\d+):\s*(.*)$/.exec(msg)
+  if (m) {
+    const code = Number(m[1])
+    const detail = m[2]
+    switch (code) {
+      case 401:
+        logger.error(`[Sign] Unauthorized (cmd=${cmd}): ${detail}. auth_token 无效或已撤销, 到 manager 重新生成`)
+        return
+      case 403:
+        logger.error(`[Sign] Forbidden (cmd=${cmd}): ${detail}`)
+        reportRefusal(detail || 'auth_token 无权限 (HTTP 403)')
+        return
+      case 502:
+        logger.error(`[Sign] Bad Gateway (cmd=${cmd}): ${detail}. 上游 sign-service 进程不可用`)
+        return
+      case 503:
+        logger.error(`[Sign] Service Unavailable (cmd=${cmd}): ${detail}. 没有匹配的 sign 后端 (qua=${qua ?? '<empty>'})`)
+        return
+      default:
+        logger.error(`[Sign] HTTP ${code} (cmd=${cmd}): ${detail}`)
+        return
+    }
+  }
+  if (msg.startsWith('network:')) {
+    logger.error(`[Sign] Network error (cmd=${cmd}): ${msg.slice('network: '.length)}`)
+    return
+  }
+  if (msg === 'not initialized; call init() first') {
+    logger.error(`[Sign] ${msg} (cmd=${cmd})`)
+    return
+  }
+  if (msg.startsWith('malformed response:')) {
+    logger.error(`[Sign] Failed to parse response (cmd=${cmd}): ${msg.slice('malformed response: '.length)}`)
+    return
+  }
+  if (msg.startsWith('server returned non-zero code:')) {
+    const code = msg.slice('server returned non-zero code: '.length)
+    logger.error(`[Sign] Server returned non-zero code ${code} (cmd=${cmd})`)
+    return
+  }
+  logger.error(`[Sign] ${msg} (cmd=${cmd})`)
+}

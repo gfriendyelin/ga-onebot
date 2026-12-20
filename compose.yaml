@@ -1,0 +1,14 @@
+services:
+  ga-onebot:
+    image: ghcr.io/gfriendyelin/ga-onebot:b5.3
+    restart: unless-stopped
+    stop_grace_period: 40s
+    environment:
+      QSIGN_BASE_URL: ${QSIGN_BASE_URL:?Set QSIGN_BASE_URL in your local .env file}
+      QSIGN_API_KEY: ${QSIGN_API_KEY-}
+    ports:
+      - "127.0.0.1:3080:3080"
+    volumes:
+      - llbot-data:/app/llbot/data
+volumes:
+  llbot-data:

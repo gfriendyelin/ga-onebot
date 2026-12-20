@@ -1,0 +1,39 @@
+FROM node:24-bookworm AS plugin
+WORKDIR /build
+ENV npm_config_registry=https://registry.npmjs.org npm_config_replace_registry_host=always
+RUN git clone --depth=1 --branch v1.1.9 https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol.git . \
+    && test "$(git rev-parse HEAD)" = 067d1655c642bddc8227212e516668dad2a16412 \
+    && npm ci --ignore-scripts --no-audit --no-fund
+COPY plugin/src/ ./src/
+COPY plugin/test/ ./test/
+RUN test -f test/unit/qqProtocol/qsignCleanup.test.ts \
+    && npm run check && npm test -- --silent && npm run build
+RUN mkdir -p /plugin/native/production \
+    && cp -R assets lib package.json package-lock.json LICENSE /plugin/ \
+    && cp native/platform.cjs /plugin/native/ \
+    && cp native/production/loader.cjs native/production/targets.cjs native/production/index.d.ts /plugin/native/production/ \
+    && cd /plugin && npm ci --omit=dev --omit=peer --omit=optional --ignore-scripts --no-audit --no-fund
+
+FROM node:24-bookworm AS llbot
+WORKDIR /release
+RUN curl -fSL --retry 3 https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.13/LuckyLillia.zip -o /tmp/llbot.zip \
+    && echo 'c14452288b0bd8b4ab6a887f103a7c17401bf0619945eead0ec71493fc6365b4  /tmp/llbot.zip' | sha256sum -c - \
+    && unzip -q /tmp/llbot.zip && test -f llbot.js
+
+FROM node:24-bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/gfriendyelin/ga-onebot" \
+      org.opencontainers.image.title="GA OneBot" \
+      org.opencontainers.image.version="b5.3"
+ENV LLBOT_CONTAINER=1 LLBOT_DATA_DIR=/app/llbot/data LLBOT_WEBUI_HOST=0.0.0.0 LLBOT_WEBUI_PORT=3080 TZ=Asia/Shanghai
+WORKDIR /app/llbot
+COPY --from=llbot /release/ ./
+COPY --from=plugin /plugin/ /opt/ga-onebot/plugin/
+COPY docker/init.mjs docker/entrypoint.sh /opt/ga-onebot/
+ARG REVISION=local
+RUN install -d -o node -g node -m 0700 /app/llbot/data \
+    && printf '%s\n' "$REVISION" >/opt/ga-onebot/revision
+USER node
+EXPOSE 3080
+VOLUME ["/app/llbot/data"]
+ENTRYPOINT ["/bin/sh", "/opt/ga-onebot/entrypoint.sh"]
+CMD []

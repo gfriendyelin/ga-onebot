@@ -1,0 +1,10 @@
+**
+!plugin/
+!plugin/src/
+!plugin/src/**/*.ts
+!plugin/src/**/*.tsx
+!plugin/test/
+!plugin/test/**/*.ts
+!docker/
+!docker/init.mjs
+!docker/entrypoint.sh
