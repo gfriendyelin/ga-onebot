@@ -9,7 +9,8 @@
 - 第一轮维护工具已加入，运行时代码保持 B5.3。主程序 LLBot 9.0.13，插件基线 NTQQ 1.1.9。当前版本以 [锁文件](../../upstream.lock) 为准。不要用浮动 latest 判断版本。
 - [逐文件清单](MODIFIED_FILES.md) 包括 37 个源码文件和 16 个插件测试文件。默认 Native 的选择在 signing/selection.ts，镜像在 docker/init.mjs 初始化 QSign。
 - 关键路径为 `apply → DirectQQProtocol → DirectProtocolClient → QSignClientBinding → createQSignProvider`。通道经 `sendQSignChannel` 复用 QQ 连接，`acquireDeviceSession` 管理设备所有权。详见 [架构](ARCHITECTURE.md)。
-- 最新本地结果为 634 项插件测试和 16 项维护测试通过。官方 Windows 模块加载成功。容器的 CI 结果请看 [构建记录](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml)。
+- 插件基线 634 项测试通过。权限更新后本地 20 项维护测试通过。容器的 CI 结果请看 [构建记录](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml)。
+- NAS 挂载需是专用读写目录。镜像入口先用 root 运行 permissions.mjs，再用 setpriv 切换到 PUID:PGID（默认 1000:1000）。配置初始化、插件和 LLBot 均在降权后运行。不要将容器配置中的 root 等同于 LLBot 实际身份。排查 EACCES 时先核对挂载、启动日志、ACL 和密钥文件可读性。
 - 已知阻塞为 [067d1655 至 549cf8df](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol/compare/067d1655c642bddc8227212e516668dad2a16412...549cf8df52be3b8fc7f839200c841530ed545c3f) 的 src/index.ts 导入冲突。本地新增签名选择和状态，上游引入 Harness 并增加插件注册。另涉及命令表、依赖及 Native 包版本。保留双方意图，在独立候选中审核整个范围。此更新没有进入当前镜像。
 - 前次 Windows 长测目录仍有保护文件。不得拿它当空白目录做容器测试。B5.3 对短暂占用的修复已复现验证，但不能证明之前残留的唯一原因。
 

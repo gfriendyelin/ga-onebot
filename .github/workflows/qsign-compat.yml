@@ -34,7 +34,4 @@ jobs:
         run: |
           QSIGN_BASE_URL=http://127.0.0.1:18080 docker compose config --quiet
           docker build --platform linux/amd64 --build-arg REVISION="$(git write-tree)" -t ga-check:local .
-          for run in 1 2; do
-            docker run --rm --network none -i --entrypoint node \
-              -v ga-check:/app/llbot/data ga-check:local --input-type=module < docker/smoke.mjs
-          done
+          sh docker/smoke.sh ga-check:local

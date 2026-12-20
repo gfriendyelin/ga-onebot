@@ -79,8 +79,9 @@
 | 文件 | 行为、原因与风险 | 检查 |
 | --- | --- | --- |
 | Dockerfile、upstream.lock | 原先固定标签和散列，现在只以锁定提交取源码并复核 HEAD，离线加载官方模块。生产层继续只带 QSign 所需运行文件 | Docker 构建、native-check |
-| docker/init.mjs、docker/entrypoint.sh | 首次创建受管配置并按镜像版本刷新插件。拒绝接管未知配置 | docker/smoke.mjs 两次复用卷 |
-| compose.yaml、docker/smoke.mjs | 管理端口、停机超时及离线探活检查。注意空密钥的覆盖行为 | Compose 校验及离线启动 |
+| Dockerfile、.dockerignore、docker/entrypoint.sh | root 仅启动权限准备，setpriv 清理附加组并降权后执行原有 init.mjs 和 LLBot，保留命令参数和停机信号 | 检查进程实际身份与能力 |
+| docker/permissions.mjs、test/permissions.test.mjs | parseId 校验 PUID/PGID，checkDataPath 校验独立可写挂载，prepare 通过打开的文件描述符调整受管路径。现有挂载的所有权会改变 | 编号、目录防护、跨挂载检查 |
+| compose.yaml、docker/smoke.sh、docker/smoke.mjs | Compose 传递 PUID 和 PGID。发布及 PR 工作流复用同一套离线检查，测试默认卷、绑定目录、身份迁移、配置保持和异常拒绝 | Compose 校验、Linux 容器验证 |
 | scripts/native-check.mjs | 新增官方 loader、ping 和接口断言，防止误用纯模拟结果 | Windows 与镜像构建阶段 |
 | scripts/upstream-sync.mjs | 新增 plan、prepare、report，比较完整范围，冲突时只生成报告 | test/upstream-sync.test.mjs |
 | scripts/apply-candidate.mjs | 新增候选补丁摘要核验，阻止错误产物进入测试或提交 | 兼容性及提案作业 |

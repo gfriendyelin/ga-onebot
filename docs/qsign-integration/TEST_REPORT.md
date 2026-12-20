@@ -1,5 +1,11 @@
 # 验证记录
 
+## NAS 目录权限 · 2026-12-20
+
+本地 20 项维护测试通过（含 4 项新增测试）。Docker Compose 5.8.1 配置解析验证默认 1000:1000 和自定义 1026:100，README 的 Shell 示例、入口及测试脚本语法、工作流静态检查通过。
+
+Linux 发布与兼容性工作流执行 `sh docker/smoke.sh <本地镜像名>`，使用临时命名卷及 root 所有的绑定目录。检查 /proc 中的真实 UID、GID、附加组、有效权限和禁止提权标记，换用户重启后核对插件配置摘要和保留文件。检查软链接、多重硬链接、嵌套挂载及只读挂载，拒绝无效 ID 和系统路径。结果以[对应提交的构建](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml)为准。未在用户 NAS 或真实账号上运行。
+
 ## 第一轮本地验证 · 2026-12-20
 
 Windows x64，Node.js 24.24.0，Vitest 4.1.12。独立解出上游 `067d1655`，叠加本仓库 plugin/src、plugin/test，使用与该版本锁文件匹配的本地依赖。未登录账号。

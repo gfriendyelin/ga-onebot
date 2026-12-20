@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 
@@ -16,7 +16,7 @@ server.listen(18080, '127.0.0.1')
 await once(server, 'listening')
 const child = spawn('/bin/sh', ['/opt/ga-onebot/entrypoint.sh'], {
   env: { ...process.env, QSIGN_BASE_URL: 'http://127.0.0.1:18080' },
-  stdio: 'ignore',
+  stdio: ['ignore', 'ignore', 'inherit'],
 })
 const exit = once(child, 'exit')
 try {
@@ -32,7 +32,27 @@ try {
   }
   assert.ok(probed, 'QSign plugin did not probe the local fixture')
   assert.ok(ready, 'LLBot WebUI did not start')
-  const config = JSON.parse(readFileSync(join(process.env.LLBOT_DATA_DIR, 'instances/default/plugins.json'), 'utf8'))
+  const uid = Number(process.env.PUID ?? 1000)
+  const gid = Number(process.env.PGID ?? 1000)
+  const status = readFileSync('/proc/' + child.pid + '/status', 'utf8')
+  // Verify real/effective/saved/fs credentials of the running LLBot process, not the fixture.
+  for (const [field, id] of [['Uid', uid], ['Gid', gid]]) {
+    const line = status.split('\n').find(s => s.startsWith(field + ':'))
+    assert.deepEqual(line.trim().split(/\s+/).slice(1).map(Number), Array(4).fill(id))
+    assert.notEqual(id, 0)
+  }
+  assert.match(status, /^Groups:[ \t]*$/m)
+  assert.match(status, /^NoNewPrivs:\s+1$/m)
+  assert.match(status, /^CapEff:\s+0+$/m)
+  const data = process.env.LLBOT_DATA_DIR
+  const file = join(data, 'instances/default/plugins.json')
+  for (const path of [data, join(data, '.home'), join(data, 'instances'), file, join(data, 'plugins/nt-protocol-qsign/.ga-onebot-revision')]) {
+    const stat = statSync(path)
+    assert.equal(stat.uid, uid, path)
+    assert.equal(stat.gid, gid, path)
+  }
+  console.log('LLBot runs as ' + uid + ':' + gid + ' without supplementary groups or effective capabilities')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
   const matches = config.entries.filter(e => e.name === '@luckylillia-dev/plugin-nt-protocol')
   assert.equal(matches.length, 1)
   assert.equal(matches[0].config.sign.provider, 'qsign')

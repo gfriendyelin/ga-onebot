@@ -8,7 +8,9 @@
 
 ## 用 docker run 启动
 
-下面的 Linux 命令同时启用 **WebUI、OneBot 11 HTTP 和正向 WebSocket**。首次启动需提供 `QSIGN_BASE_URL`，并能从 LLBot 插件市场下载官方 OneBot 11 适配器。示例假设宿主机的 QSign 在 `18080` 提供服务，允许 Docker 网桥访问，且未启用 API Key。若位置或认证方式不同，先按下文调整参数。
+下面的 Linux 命令同时启用 **WebUI、OneBot 11 HTTP 和正向 WebSocket**。首次启动需要能访问 QSign 服务和 LLBot 插件市场。把挂载位置换成宿主机上 GA OneBot **专用的可读写目录**，把 `QSIGN_BASE_URL` 换成实际地址。示例假设 QSign 未启用 API Key。
+
+容器默认以 root 准备数据目录，随后切换到普通用户 `1000:1000`。NAS 用户可将下面的 `PUID` 和 `PGID` 换成管理该目录的用户和组编号，不需要 `--privileged`。**不要挂载整个共享盘或其他应用的目录**，启动时会调整目录所有权。详见[权限与升级](#nas-权限与升级)。
 
 **运行前，把 `替换为你的HTTP令牌` 和 `替换为你的WS令牌` 换成自己的长随机字符串。** 推荐两者分别设置，已有客户端可沿用原令牌。令牌直接写在命令里，可能保留在终端历史中，分享命令或截图前请先打码。
 
@@ -22,7 +24,9 @@ docker run -d \
   -p 3080:3080 \
   -p 3000:3000 \
   -p 3001:3001 \
-  -v 修改为宿主机挂载的位置:/app/llbot/data \
+  -v "/修改为宿主机挂载的位置:/app/llbot/data" \
+  -e PUID=1000 \
+  -e PGID=1000 \
   -e ONEBOT_HTTP_HOST=0.0.0.0 \
   -e ONEBOT_HTTP_PORT=3000 \
   -e ONEBOT_HTTP_TOKEN='替换为你的HTTP令牌' \
@@ -48,29 +52,36 @@ docker logs --tail 100 -f ga-onebot
 
 登录成功后，客户端在 HTTP 请求或 WS 握手中携带 `Authorization: Bearer <对应令牌>`。若客户端有单独的 Access Token 输入框，只填令牌值。正向 WS 的根路径可收发消息。**反向 WS** 由 LLBot 主动连接对方，使用 `ONEBOT_WS_REVERSE_URL` 和 `ONEBOT_WS_REVERSE_TOKEN`，只用反向 WS 时可去掉正向 WS 的映射及配置。详见 LLBot 的[启动参数](https://luckylillia.com/guide/config)与[协议对接](https://luckylillia.com/guide/develop)。
 
-容器内监听 `0.0.0.0` 让 Docker 网桥可以转发请求，宿主机的三个端口都只发布到本机回环地址。不要直接向公网开放。仅添加 `-p` 不会安装插件或启动监听。
+上面的 `-p` 写法会在宿主机的所有网卡上发布端口。请限制访问来源，不要直接向公网开放。只在本机使用时，改为 `-p 127.0.0.1:3080:3080`、`-p 127.0.0.1:3000:3000` 和 `-p 127.0.0.1:3001:3001`。仅添加 `-p` 不会安装插件或启动监听。
 
 - **本机端口冲突**时，把映射改成 `-p 127.0.0.1:13080:3080`，再访问 `http://127.0.0.1:13080`。
 - **自定义 HTTP 和 WS 端口**时，例如改成 `-p 127.0.0.1:13000:3000` 和 `-p 127.0.0.1:13001:3001`，客户端使用 `13000` 和 `13001`。若改了 `ONEBOT_*_PORT`，也要改映射最右边的容器端口。
 - **客户端也在同一自定义 Docker 网络**时，可使用 `http://ga-onebot:3000` 和 `ws://ga-onebot:3001/`。客户端容器里的 `127.0.0.1` 指向它自己。
 - **旧容器只有 3080** 时，先备份数据并确认原卷名，正常停机后复用原卷重建容器。单纯重启不会新增映射。不要让两个实例共用同一数据卷。
-- **部署在远程服务器**时，保留示例中的端口映射，在自己的电脑上执行 `ssh -N -L 13080:127.0.0.1:3080 用户名@服务器地址`，保持连接并访问 `http://127.0.0.1:13080`。
+- **部署在远程服务器**时，可用上面的回环地址映射，在自己的电脑上执行 `ssh -N -L 13080:127.0.0.1:3080 用户名@服务器地址`，保持连接并访问 `http://127.0.0.1:13080`。
 
 只需要扫码登录或暂时无法访问插件市场时，可以去掉 `--plugin` 及包名、所有 `-e ONEBOT_*` 参数和 `3000/3001` 的映射，以镜像名结束命令。已写入卷内的适配器设置会保留，需要停用时在 WebUI 中关闭对应连接。
+
+### NAS 权限与升级
+
+- 在宿主机上使用目标普通账号执行 `id -u` 和 `id -g`，或执行 `id 用户名` 查看编号。例如 UID 为 1026、GID 为 100，就填 `-e PUID=1026 -e PGID=100`。NAS 面板可直接添加这两个环境变量。省略时各自默认 1000，不能填 0。
+- 首次使用空目录或切换编号时，入口程序会调整挂载目录本身以及实例、插件、日志、状态等受管文件的属主、属组和必要的所有者权限。这些修改会保留在宿主机。权限准备会跳过符号链接、多重硬链接文件和嵌套挂载。LLBot、插件和配置初始化均以普通用户运行。日志中的 `GA OneBot: starting as uid=… gid=…` 显示实际运行身份。
+- **升级旧容器**前先记下原挂载路径、端口、令牌及 QSign 地址，正常停机并备份原目录。拉取新镜像，用相同挂载和配置重建容器，保留数据卷。不要再指定 `--user 0:0`。仅重启旧容器不会更新镜像。Compose 用户可在原项目目录执行下文的拉取和启动命令。
+- 若仍报 `EACCES`、`EPERM` 或 `read-only`，检查挂载是否可写以及 NAS 的 ACL 或 NFS 权限。权限准备失败时容器会退出，不会让 LLBot 以 root 运行。若存储禁止改属主，可先在 NAS 授予目标账号读写权限，再用匹配的 `--user 1026:100` 跳过自动调整，`PUID` 和 `PGID` 也要与该身份一致。无需开放 `777` 权限。
 
 ### QSign 地址怎么填
 
 | QSign 运行位置 | `QSIGN_BASE_URL` 示例 | `docker run` 参数调整 |
 | --- | --- | --- |
-| 同一台 Linux 宿主机 | `http://host.docker.internal:18080` | 保留上面的 `--add-host`。若 QSign 只监听宿主机的 `127.0.0.1`，网桥无法直连。 |
-| 局域网另一台机器 | `http://192.0.2.10:18080` | 换成实际 IP 和端口，移除 `--add-host`。 |
-| 同一自定义 Docker 网络中的容器 | `http://qsign:18080` | 用 `--network bot-net` 替换 `--add-host`。将 `bot-net`、`qsign` 和端口换成已有网络名、服务名和容器内端口。 |
+| 同一台 Linux 宿主机 | `http://host.docker.internal:18080` | 在镜像名前添加 `--add-host host.docker.internal=host-gateway`。若 QSign 只监听宿主机的 `127.0.0.1`，网桥无法直连。 |
+| 局域网另一台机器 | `http://192.0.2.10:18080` | 换成实际 IP 和端口。 |
+| 同一自定义 Docker 网络中的容器 | `http://qsign:18080` | 添加 `--network bot-net`。将 `bot-net`、`qsign` 和端口换成已有网络名、服务名和容器内端口。 |
 
 地址只填 HTTP(S) 根地址，勿追加 `/sign` 或 `/healthz`。在上述网络模式下，容器里的 `127.0.0.1` 指向 GA OneBot 自身。请限制签名服务的可访问范围。网络参数可查阅 Docker 的 [主机别名](https://docs.docker.com/reference/cli/docker/container/run/#add-host)、[网桥网络](https://docs.docker.com/engine/network/drivers/bridge/)和[端口发布](https://docs.docker.com/engine/network/port-publishing/)说明。
 
 ### QSign 启用了 API Key
 
-把密钥单独写入宿主机当前目录下的 `qsign.key`，确保容器内的 `node` 用户可读。在上面 `docker run` 命令的镜像名**之前**插入这两行。
+把密钥单独写入宿主机当前目录下的 `qsign.key`，确保降权后的用户可读。入口不会修改外部密钥文件的权限。在上面 `docker run` 命令的镜像名**之前**插入这两行。
 
 ```sh
   --mount "type=bind,src=$PWD/qsign.key,dst=/run/secrets/qsign_key,readonly" \
@@ -94,7 +105,9 @@ docker logs --tail 100 -f ga-onebot
 | `ONEBOT_WS_HOST` / `ONEBOT_WS_PORT` | 适配器默认 `127.0.0.1:3001` | 示例改为 `0.0.0.0:3001`，启用正向 WebSocket。 |
 | `ONEBOT_HTTP_TOKEN` / `ONEBOT_WS_TOKEN` | 无预设值 | 监听所有网卡时必须分别设置。与 WebUI 密码、QSign API Key 相互独立。 |
 | `ONEBOT_WS_REVERSE_URL` / `ONEBOT_WS_REVERSE_TOKEN` | 未设置 | 可选，反向 WS 客户端使用的目标地址及令牌，无需为该连接发布入站端口。 |
-| `LLBOT_DATA_DIR` | `/app/llbot/data` | 数据目录。修改时要同步调整卷的挂载目标，并确保 `node` 用户可写。 |
+| `PUID` | `1000` | LLBot 运行用户的数字 UID，允许 1 到 2147483647 的十进制整数，不加前导零。 |
+| `PGID` | `1000` | LLBot 运行组的数字 GID，范围同上。 |
+| `LLBOT_DATA_DIR` | `/app/llbot/data` | 容器内的数据目录，自动调整权限时必须是独立的可写挂载点。通常只需修改 `-v` 左侧宿主机路径。 |
 | `LLBOT_LOG_LEVEL` | `info` | 日志级别，可选 `debug`、`info`、`warn`、`error`。 |
 | `LLBOT_CONTAINER` | `1` | 启用 LLBot 容器模式，建议保留。 |
 | `TZ` | `Asia/Shanghai` | 容器时区。 |
@@ -117,6 +130,8 @@ docker logs --tail 100 -f ga-onebot
 与 `docker run` 二选一。仓库的 [compose.yaml](compose.yaml) 默认只发布 WebUI。先在同目录创建本机 `.env`，将示例地址替换为容器可访问的服务根地址。示例中的 `qsign` 需要能在 Compose 网络中解析。
 
 ```dotenv
+PUID=1000
+PGID=1000
 QSIGN_BASE_URL=http://qsign:18080
 QSIGN_API_KEY=
 ```
@@ -151,13 +166,13 @@ docker compose logs -f ga-onebot
 ## 数据与停机
 
 - 使用 `docker stop ga-onebot` 正常停机，使用 `docker start ga-onebot` 再次启动。Compose 用户使用 `docker compose stop` 和 `docker compose start`。
-- 上面的 `docker run` 使用命名卷 `ga-onebot-data`，Compose 使用项目下的 `llbot-data` 卷。两种示例默认不会共用数据。不要让两个实例同时使用同一设备。
+- 上面的 `docker run` 挂载宿主机目录。如需使用 Docker 命名卷，改成 `-v ga-onebot-data:/app/llbot/data`。Compose 默认使用项目下的 `llbot-data` 卷。升级时保持原挂载方式和位置，不要让两个实例同时使用同一设备。
 - B5.3 对短暂的本地文件占用进行有限重试。若回执结果未知，仍会保留恢复标记。复用已有数据前请核实原进程及签名会话状态，不要手动移除保护文件来绕过检查。
 - 镜像只更新自身管理的插件目录。切换签名服务请先核实原设备状态，再使用独立数据卷。升级前备份原数据卷。
 
 ## 构建
 
-[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用同一数据卷离线启动两次，检查 QSign 健康探测、WebUI 和正常退出。通过后将 `b5.3`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
+[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.3`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
 
 每次通过容器检查后，工作流会先上传 `ga-onebot-linux-amd64` 离线包到本次运行的 Artifacts，保留 14 天。下载并解压后，可在文件所在目录校验和导入镜像。
 

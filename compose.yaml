@@ -4,6 +4,8 @@ services:
     restart: unless-stopped
     stop_grace_period: 40s
     environment:
+      PUID: ${PUID-1000}
+      PGID: ${PGID-1000}
       QSIGN_BASE_URL: ${QSIGN_BASE_URL:?Set QSIGN_BASE_URL in your local .env file}
       QSIGN_API_KEY: ${QSIGN_API_KEY-}
     ports:

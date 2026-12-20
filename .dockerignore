@@ -10,4 +10,5 @@
 !plugin/test/**/*.ts
 !docker/
 !docker/init.mjs
+!docker/permissions.mjs
 !docker/entrypoint.sh

@@ -34,11 +34,13 @@ ENV LLBOT_CONTAINER=1 LLBOT_DATA_DIR=/app/llbot/data LLBOT_WEBUI_HOST=0.0.0.0 LL
 WORKDIR /app/llbot
 COPY --from=llbot /release/ ./
 COPY --from=plugin /plugin/ /opt/ga-onebot/plugin/
-COPY docker/init.mjs docker/entrypoint.sh /opt/ga-onebot/
+COPY docker/init.mjs docker/permissions.mjs docker/entrypoint.sh /opt/ga-onebot/
 ARG REVISION=local
-RUN install -d -o node -g node -m 0700 /app/llbot/data \
+RUN test -x /usr/bin/setpriv \
+    && install -d -o node -g node -m 0700 /app/llbot/data \
     && printf '%s\n' "$REVISION" >/opt/ga-onebot/revision
-USER node
+# Only the entrypoint's volume preparation runs as root.
+USER root
 EXPOSE 3080
 VOLUME ["/app/llbot/data"]
 ENTRYPOINT ["/bin/sh", "/opt/ga-onebot/entrypoint.sh"]

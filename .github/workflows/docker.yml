@@ -32,13 +32,8 @@ jobs:
         run: |
           docker build --pull --platform linux/amd64 --build-arg REVISION="$GITHUB_SHA" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:sha-$GITHUB_SHA" .
-      - name: Check two offline starts on the same data volume
-        run: |
-          for run in 1 2; do
-            docker run --rm --network none -i --entrypoint node \
-              -v ga-smoke:/app/llbot/data "$IMAGE:sha-$GITHUB_SHA" \
-              --input-type=module < docker/smoke.mjs
-          done
+      - name: Verify privilege drop, NAS permissions and offline restarts
+        run: sh docker/smoke.sh "$IMAGE:sha-$GITHUB_SHA"
       - name: Save the tested single-platform image
         run: |
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:b5.3"
