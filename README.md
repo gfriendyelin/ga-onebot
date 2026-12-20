@@ -1,5 +1,7 @@
 # GA OneBot
 
+[集成与交接文档](docs/qsign-integration/README.md) · [上游同步与冲突处理](docs/qsign-integration/UPSTREAM_SYNC.md) · [测试记录](docs/qsign-integration/TEST_REPORT.md)
+
 为 LLBot 9.0.13 构建带 B5.3 QSign 适配的 NTQQ 协议插件镜像。使用 Direct 模式、Linux 3.2.36-55173 协议和外部 QSign 服务。目标平台为 `linux/amd64`。
 
 插件源码保留了 Native 后端，未配置签名方式时默认选择 Native。**这个 Docker 镜像专用于 QSign**，首次启动会显式写入 QSign 配置，签名服务不可用时不会自动切换到 Native。
@@ -124,4 +126,6 @@ docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.3 .
 
 ## 来源
 
-`plugin/` 存放基于 [NTQQ 协议插件 1.1.9](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol/tree/067d1655c642bddc8227212e516668dad2a16412) 修改或新增的源码和测试文件。Dockerfile 检查基线提交并覆盖对应文件，使用该版本的依赖锁文件。宿主取自 [LLBot v9.0.13](https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.13)，构建时校验发布包 SHA-256。此项目没有改动 LLBot 主程序和 DeepSuki-QSign 服务。插件改动沿用原项目的 [GPL-2.0 许可证](LICENSE)。
+`plugin/` 存放相对于 [NTQQ 协议插件](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol) 修改或新增的源码和测试文件。Dockerfile 按 [upstream.lock](upstream.lock) 拉取并核验完整提交，使用该版本的依赖锁文件，再覆盖对应文件。构建阶段离线加载官方 Native 模块并检查接口，最终镜像仍专用于 QSign。宿主取自 [LLBot v9.0.13](https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.13)，构建时校验发布包 SHA-256。此项目没有改动 LLBot 主程序和 DeepSuki-QSign 服务。插件改动沿用原项目的 [GPL-2.0 许可证](LICENSE)。
+
+[上游检查](https://github.com/gfriendyelin/ga-onebot/actions/workflows/upstream-sync.yml) 每天北京时间 10:27 运行。签名、依赖及未知变更等待审核，冲突时仅生成报告，自动合并默认关闭。查看 [同步手册](docs/qsign-integration/UPSTREAM_SYNC.md) 了解权限、暂停开关和回滚步骤。
