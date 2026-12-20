@@ -1,0 +1,40 @@
+name: QSign compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      digest:
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Load the exact patch produced by the trusted inspection
+        if: github.event_name != 'pull_request' && inputs.digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ inputs.digest }}
+        run: node scripts/apply-candidate.mjs
+      - name: Reject unresolved conflicts and verify sync policy
+        run: node --test test/*.test.mjs
+      - name: Check Native, QSign, types, plugin tests and image
+        run: |
+          QSIGN_BASE_URL=http://127.0.0.1:18080 docker compose config --quiet
+          docker build --platform linux/amd64 --build-arg REVISION="$(git write-tree)" -t ga-check:local .
+          for run in 1 2; do
+            docker run --rm --network none -i --entrypoint node \
+              -v ga-check:/app/llbot/data ga-check:local --input-type=module < docker/smoke.mjs
+          done

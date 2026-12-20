@@ -11,7 +11,8 @@ COPY scripts/native-check.mjs /tmp/native-check.mjs
 RUN --network=none node /tmp/native-check.mjs
 COPY plugin/src/ ./src/
 COPY plugin/test/ ./test/
-RUN test -f test/unit/qqProtocol/qsignCleanup.test.ts \
+RUN --network=none test -f test/unit/qqProtocol/qsignCleanup.test.ts \
+    && test -f test/unit/qqProtocol/nativeCompatibility.test.ts \
     && npm run check && npm test -- --silent && npm run build
 RUN mkdir -p /plugin/native/production \
     && cp -R assets lib package.json package-lock.json LICENSE /plugin/ \

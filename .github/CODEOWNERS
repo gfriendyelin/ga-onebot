@@ -1,0 +1,12 @@
+# Pair with a required code-owner review rule on main.
+/.github/ @gfriendyelin
+/scripts/ @gfriendyelin
+/test/ @gfriendyelin
+/plugin/ @gfriendyelin
+/docker/ @gfriendyelin
+/Dockerfile @gfriendyelin
+/compose.yaml @gfriendyelin
+/upstream.lock @gfriendyelin
+/.dockerignore @gfriendyelin
+/.gitignore @gfriendyelin
+/docs/qsign-integration/ @gfriendyelin

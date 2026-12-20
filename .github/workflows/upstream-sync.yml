@@ -1,0 +1,125 @@
+name: NTQQ upstream sync
+
+on:
+  schedule:
+    - cron: '27 2 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create a candidate branch and PR
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-sync.yml'
+      - '.github/workflows/qsign-compat.yml'
+      - 'scripts/**'
+      - 'test/**'
+      - 'upstream.lock'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: github.repository == 'gfriendyelin/ga-onebot' && github.ref == 'refs/heads/main' && vars.UPSTREAM_SYNC_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      lane: ${{ steps.plan.outputs.lane }}
+      head: ${{ steps.plan.outputs.head }}
+      eligible: ${{ steps.plan.outputs.eligible }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: node --test test/*.test.mjs
+      - name: Compare the complete upstream range without checking it out
+        id: plan
+        run: |
+          git clone -q --bare --single-branch --branch main --no-tags \
+            https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol.git "$RUNNER_TEMP/upstream.git"
+          node scripts/upstream-sync.mjs "$RUNNER_TEMP/upstream.git" --stage
+          git diff --cached --binary > "$RUNNER_TEMP/candidate.patch"
+          echo "digest=$(sha256sum "$RUNNER_TEMP/candidate.patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Preserve patch or conflict report
+        if: steps.plan.outputs.lane != 'current'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ steps.plan.outputs.digest }}
+          path: ${{ runner.temp }}/candidate.patch
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+      - if: steps.plan.outputs.lane == 'conflict'
+        run: echo "::warning::Upstream conflict. No source or lock changes. See the job summary."
+
+  verify:
+    needs: inspect
+    if: needs.inspect.outputs.lane == 'ordinary' || needs.inspect.outputs.lane == 'review'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/qsign-compat.yml
+    with:
+      digest: ${{ needs.inspect.outputs.digest }}
+
+  propose:
+    needs: inspect
+    if: needs.inspect.outputs.lane != 'current' && (github.event_name == 'schedule' || inputs.publish == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.propose.outputs.pr }}
+      sha: ${{ steps.propose.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Apply the inspected patch without running upstream code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.inspect.outputs.digest }}
+        run: node scripts/apply-candidate.mjs
+      - id: propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: ${{ needs.inspect.outputs.lane }}
+          UPSTREAM_HEAD: ${{ needs.inspect.outputs.head }}
+        run: node scripts/publish-candidate.mjs propose
+
+  merge:
+    needs: [inspect, verify, propose]
+    if: >-
+      needs.inspect.outputs.eligible == 'true' && needs.inspect.outputs.lane == 'ordinary' &&
+      needs.propose.outputs.pr != '' && github.ref_protected &&
+      vars.UPSTREAM_AUTO_MERGE == 'true' && vars.UPSTREAM_SYNC_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Recheck bot, repository, branch, base, tested SHA and GitHub merge state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: ${{ needs.inspect.outputs.lane }}
+          ELIGIBLE: ${{ needs.inspect.outputs.eligible }}
+          UPSTREAM_HEAD: ${{ needs.inspect.outputs.head }}
+          PR: ${{ needs.propose.outputs.pr }}
+          EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
+        run: node scripts/publish-candidate.mjs merge
