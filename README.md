@@ -10,21 +10,7 @@
 
 下面的 Linux 命令同时启用 **WebUI、OneBot 11 HTTP 和正向 WebSocket**。首次启动需提供 `QSIGN_BASE_URL`，并能从 LLBot 插件市场下载官方 OneBot 11 适配器。示例假设宿主机的 QSign 在 `18080` 提供服务，允许 Docker 网桥访问，且未启用 API Key。若位置或认证方式不同，先按下文调整参数。
 
-先在宿主机用 OpenSSL 生成两个独立的访问令牌。已有 `onebot.env` 时沿用原文件。请保管好该文件，不要提交到 Git 或发到聊天里。
-
-```sh
-if [ ! -e ./onebot.env ]; then
-  (
-    set -euC
-    umask 077
-    http_token=$(openssl rand -hex 32)
-    ws_token=$(openssl rand -hex 32)
-    printf 'ONEBOT_HTTP_TOKEN=%s\nONEBOT_WS_TOKEN=%s\n' "$http_token" "$ws_token" > ./onebot.env
-  )
-fi
-```
-
-在同一目录执行以下命令。镜像名之后的 `--plugin` 由 LLBot 处理，用于安装并启用适配器。
+**运行前，把 `替换为你的HTTP令牌` 和 `替换为你的WS令牌` 换成自己的长随机字符串。** 推荐两者分别设置，已有客户端可沿用原令牌。令牌直接写在命令里，可能保留在终端历史中，分享命令或截图前请先打码。
 
 ```sh
 docker pull ghcr.io/gfriendyelin/ga-onebot:b5.3
@@ -38,11 +24,12 @@ docker run -d \
   -p 127.0.0.1:3000:3000 \
   -p 127.0.0.1:3001:3001 \
   -v ga-onebot-data:/app/llbot/data \
-  --env-file ./onebot.env \
   -e ONEBOT_HTTP_HOST=0.0.0.0 \
   -e ONEBOT_HTTP_PORT=3000 \
+  -e ONEBOT_HTTP_TOKEN='替换为你的HTTP令牌' \
   -e ONEBOT_WS_HOST=0.0.0.0 \
   -e ONEBOT_WS_PORT=3001 \
+  -e ONEBOT_WS_TOKEN='替换为你的WS令牌' \
   -e QSIGN_BASE_URL=http://host.docker.internal:18080 \
   ghcr.io/gfriendyelin/ga-onebot:b5.3 \
   --plugin @luckylillia-dev/plugin-onebot11
@@ -57,8 +44,8 @@ docker logs --tail 100 -f ga-onebot
 | 用途 | 宿主机访问地址 | 认证 |
 | --- | --- | --- |
 | WebUI 管理和扫码 | `http://127.0.0.1:3080` | WebUI 密码 |
-| OneBot 11 HTTP API | `http://127.0.0.1:3000` | `onebot.env` 中的 `ONEBOT_HTTP_TOKEN` |
-| OneBot 11 正向 WS | `ws://127.0.0.1:3001/` | `onebot.env` 中的 `ONEBOT_WS_TOKEN` |
+| OneBot 11 HTTP API | `http://127.0.0.1:3000` | 启动时设置的 `ONEBOT_HTTP_TOKEN` |
+| OneBot 11 正向 WS | `ws://127.0.0.1:3001/` | 启动时设置的 `ONEBOT_WS_TOKEN` |
 
 登录成功后，客户端在 HTTP 请求或 WS 握手中携带 `Authorization: Bearer <对应令牌>`。若客户端有单独的 Access Token 输入框，只填令牌值。正向 WS 的根路径可收发消息。**反向 WS** 由 LLBot 主动连接对方，使用 `ONEBOT_WS_REVERSE_URL` 和 `ONEBOT_WS_REVERSE_TOKEN`，只用反向 WS 时可去掉正向 WS 的映射及配置。详见 LLBot 的[启动参数](https://luckylillia.com/guide/config)与[协议对接](https://luckylillia.com/guide/develop)。
 
@@ -70,7 +57,7 @@ docker logs --tail 100 -f ga-onebot
 - **旧容器只有 3080** 时，先备份数据并确认原卷名，正常停机后复用原卷重建容器。单纯重启不会新增映射。不要让两个实例共用同一数据卷。
 - **部署在远程服务器**时，保留示例中的端口映射，在自己的电脑上执行 `ssh -N -L 13080:127.0.0.1:3080 用户名@服务器地址`，保持连接并访问 `http://127.0.0.1:13080`。
 
-只需要扫码登录或暂时无法访问插件市场时，可以去掉 `--plugin` 及包名、`--env-file`、四行 `ONEBOT_*` 和 `3000/3001` 的映射，以镜像名结束命令。已写入卷内的适配器设置会保留，需要停用时在 WebUI 中关闭对应连接。
+只需要扫码登录或暂时无法访问插件市场时，可以去掉 `--plugin` 及包名、所有 `-e ONEBOT_*` 参数和 `3000/3001` 的映射，以镜像名结束命令。已写入卷内的适配器设置会保留，需要停用时在 WebUI 中关闭对应连接。
 
 ### QSign 地址怎么填
 
@@ -135,19 +122,19 @@ QSIGN_BASE_URL=http://qsign:18080
 QSIGN_API_KEY=
 ```
 
-如需同时启用 HTTP 和正向 WS，先在同目录按上文生成 `onebot.env`，再新建 `compose.override.yaml`，写入以下内容。下方不带 `-f` 的 Compose 命令会合并这两个 YAML 文件，保留原有的 WebUI 映射和数据卷。
+如需同时启用 HTTP 和正向 WS，在同目录新建 `compose.override.yaml`，替换下面的两个令牌占位符。下方不带 `-f` 的 Compose 命令会合并这两个 YAML 文件，保留原有的 WebUI 映射和数据卷。不要提交含真实令牌的配置文件。
 
 ```yaml
 services:
   ga-onebot:
     command: ["--plugin", "@luckylillia-dev/plugin-onebot11"]
-    env_file:
-      - ./onebot.env
     environment:
       ONEBOT_HTTP_HOST: "0.0.0.0"
       ONEBOT_HTTP_PORT: "3000"
+      ONEBOT_HTTP_TOKEN: '替换为你的HTTP令牌'
       ONEBOT_WS_HOST: "0.0.0.0"
       ONEBOT_WS_PORT: "3001"
+      ONEBOT_WS_TOKEN: '替换为你的WS令牌'
     ports:
       - "127.0.0.1:3000:3000"
       - "127.0.0.1:3001:3001"
