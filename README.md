@@ -8,7 +8,23 @@
 
 ## 用 docker run 启动
 
-先准备一个独立运行的 QSign 服务。**首次启动必须指定 `QSIGN_BASE_URL`。** 下面的 Linux 命令假设 QSign 在 Docker 宿主机的 `18080` 端口提供服务，允许 Docker 网桥访问，且未启用 API Key。若位置或认证方式不同，先按下文调整参数。
+下面的 Linux 命令同时启用 **WebUI、OneBot 11 HTTP 和正向 WebSocket**。首次启动需提供 `QSIGN_BASE_URL`，并能从 LLBot 插件市场下载官方 OneBot 11 适配器。示例假设宿主机的 QSign 在 `18080` 提供服务，允许 Docker 网桥访问，且未启用 API Key。若位置或认证方式不同，先按下文调整参数。
+
+先在宿主机用 OpenSSL 生成两个独立的访问令牌。已有 `onebot.env` 时沿用原文件。请保管好该文件，不要提交到 Git 或发到聊天里。
+
+```sh
+if [ ! -e ./onebot.env ]; then
+  (
+    set -euC
+    umask 077
+    http_token=$(openssl rand -hex 32)
+    ws_token=$(openssl rand -hex 32)
+    printf 'ONEBOT_HTTP_TOKEN=%s\nONEBOT_WS_TOKEN=%s\n' "$http_token" "$ws_token" > ./onebot.env
+  )
+fi
+```
+
+在同一目录执行以下命令。镜像名之后的 `--plugin` 由 LLBot 处理，用于安装并启用适配器。
 
 ```sh
 docker pull ghcr.io/gfriendyelin/ga-onebot:b5.3
@@ -19,19 +35,42 @@ docker run -d \
   --stop-timeout 40 \
   --add-host host.docker.internal=host-gateway \
   -p 127.0.0.1:3080:3080 \
+  -p 127.0.0.1:3000:3000 \
+  -p 127.0.0.1:3001:3001 \
   -v ga-onebot-data:/app/llbot/data \
+  --env-file ./onebot.env \
+  -e ONEBOT_HTTP_HOST=0.0.0.0 \
+  -e ONEBOT_HTTP_PORT=3000 \
+  -e ONEBOT_WS_HOST=0.0.0.0 \
+  -e ONEBOT_WS_PORT=3001 \
   -e QSIGN_BASE_URL=http://host.docker.internal:18080 \
-  ghcr.io/gfriendyelin/ga-onebot:b5.3
+  ghcr.io/gfriendyelin/ga-onebot:b5.3 \
+  --plugin @luckylillia-dev/plugin-onebot11
 
 docker logs --tail 100 -f ga-onebot
 ```
 
-在宿主机打开 [WebUI](http://127.0.0.1:3080)，按页面提示设置或输入 WebUI 密码，再用手机 QQ 扫码。镜像没有固定的 WebUI 密码。按 `Ctrl+C` 结束日志跟踪，容器仍在后台运行。
+在宿主机打开 [WebUI](http://127.0.0.1:3080)，按页面提示设置或输入 WebUI 密码，再用手机 QQ 扫码。镜像没有固定的 WebUI 密码。按 `Ctrl+C` 结束日志跟踪，容器仍在后台运行。OneBot 适配器依赖 QQ 协议服务，扫码前可能还在等待服务就绪。
 
-示例只把 WebUI 发布到宿主机的回环地址。
+### HTTP 和 WebSocket 怎么连接
+
+| 用途 | 宿主机访问地址 | 认证 |
+| --- | --- | --- |
+| WebUI 管理和扫码 | `http://127.0.0.1:3080` | WebUI 密码 |
+| OneBot 11 HTTP API | `http://127.0.0.1:3000` | `onebot.env` 中的 `ONEBOT_HTTP_TOKEN` |
+| OneBot 11 正向 WS | `ws://127.0.0.1:3001/` | `onebot.env` 中的 `ONEBOT_WS_TOKEN` |
+
+登录成功后，客户端在 HTTP 请求或 WS 握手中携带 `Authorization: Bearer <对应令牌>`。若客户端有单独的 Access Token 输入框，只填令牌值。正向 WS 的根路径可收发消息。**反向 WS** 由 LLBot 主动连接对方，使用 `ONEBOT_WS_REVERSE_URL` 和 `ONEBOT_WS_REVERSE_TOKEN`，只用反向 WS 时可去掉正向 WS 的映射及配置。详见 LLBot 的[启动参数](https://luckylillia.com/guide/config)与[协议对接](https://luckylillia.com/guide/develop)。
+
+容器内监听 `0.0.0.0` 让 Docker 网桥可以转发请求，宿主机的三个端口都只发布到本机回环地址。不要直接向公网开放。仅添加 `-p` 不会安装插件或启动监听。
 
 - **本机端口冲突**时，把映射改成 `-p 127.0.0.1:13080:3080`，再访问 `http://127.0.0.1:13080`。
+- **自定义 HTTP 和 WS 端口**时，例如改成 `-p 127.0.0.1:13000:3000` 和 `-p 127.0.0.1:13001:3001`，客户端使用 `13000` 和 `13001`。若改了 `ONEBOT_*_PORT`，也要改映射最右边的容器端口。
+- **客户端也在同一自定义 Docker 网络**时，可使用 `http://ga-onebot:3000` 和 `ws://ga-onebot:3001/`。客户端容器里的 `127.0.0.1` 指向它自己。
+- **旧容器只有 3080** 时，先备份数据并确认原卷名，正常停机后复用原卷重建容器。单纯重启不会新增映射。不要让两个实例共用同一数据卷。
 - **部署在远程服务器**时，保留示例中的端口映射，在自己的电脑上执行 `ssh -N -L 13080:127.0.0.1:3080 用户名@服务器地址`，保持连接并访问 `http://127.0.0.1:13080`。
+
+只需要扫码登录或暂时无法访问插件市场时，可以去掉 `--plugin` 及包名、`--env-file`、四行 `ONEBOT_*` 和 `3000/3001` 的映射，以镜像名结束命令。已写入卷内的适配器设置会保留，需要停用时在 WebUI 中关闭对应连接。
 
 ### QSign 地址怎么填
 
@@ -65,6 +104,10 @@ docker logs --tail 100 -f ga-onebot
 | `QSIGN_API_KEY_FILE` | 未设置 | 容器内的密钥文件路径。设置后必须省略 `QSIGN_API_KEY`，即使其值为空也会冲突。 |
 | `LLBOT_WEBUI_HOST` | `0.0.0.0` | WebUI 在容器内的监听地址。宿主机的访问范围由 `-p` 控制。 |
 | `LLBOT_WEBUI_PORT` | `3080` | WebUI 在容器内的端口。修改后需同步调整端口映射的最后一项。 |
+| `ONEBOT_HTTP_HOST` / `ONEBOT_HTTP_PORT` | 适配器默认 `127.0.0.1:3000` | 示例改为 `0.0.0.0:3000`，启用 HTTP API。 |
+| `ONEBOT_WS_HOST` / `ONEBOT_WS_PORT` | 适配器默认 `127.0.0.1:3001` | 示例改为 `0.0.0.0:3001`，启用正向 WebSocket。 |
+| `ONEBOT_HTTP_TOKEN` / `ONEBOT_WS_TOKEN` | 无预设值 | 监听所有网卡时必须分别设置。与 WebUI 密码、QSign API Key 相互独立。 |
+| `ONEBOT_WS_REVERSE_URL` / `ONEBOT_WS_REVERSE_TOKEN` | 未设置 | 可选，反向 WS 客户端使用的目标地址及令牌，无需为该连接发布入站端口。 |
 | `LLBOT_DATA_DIR` | `/app/llbot/data` | 数据目录。修改时要同步调整卷的挂载目标，并确保 `node` 用户可写。 |
 | `LLBOT_LOG_LEVEL` | `info` | 日志级别，可选 `debug`、`info`、`warn`、`error`。 |
 | `LLBOT_CONTAINER` | `1` | 启用 LLBot 容器模式，建议保留。 |
@@ -81,20 +124,39 @@ docker logs --tail 100 -f ga-onebot
 | QSign 请求超时 | `10000` 毫秒，插件字段为 `sign.qsign.requestTimeoutMs`，范围为 1000 至 60000 毫秒。 |
 | 意外断线重试 | 允许自动恢复时，依次等待 5、10、20、40 秒，以后每次最多等待 60 秒。 |
 | 容器重启和停机 | 示例命令与 Compose 均设置 `unless-stopped` 和 40 秒停机等待时间。 |
-| OneBot 接口 | 镜像预装 NTQQ 协议插件。需要 OneBot 接口时，在 LLBot 中安装并配置对应插件，再按需映射接口端口。`3080` 是管理页面端口。 |
+| OneBot 接口 | 镜像预装 NTQQ 协议插件。上面的命令通过 `--plugin` 另行安装并启用 OneBot 11。适配器配置写入数据卷，请保护好卷和备份。 |
 
 ## 用 Docker Compose 启动
 
-与 `docker run` 二选一。在 [compose.yaml](compose.yaml) 同目录创建本机 `.env`，将示例地址替换为容器可访问的服务根地址。示例中的 `qsign` 需要能在 Compose 网络中解析。
+与 `docker run` 二选一。仓库的 [compose.yaml](compose.yaml) 默认只发布 WebUI。先在同目录创建本机 `.env`，将示例地址替换为容器可访问的服务根地址。示例中的 `qsign` 需要能在 Compose 网络中解析。
 
 ```dotenv
 QSIGN_BASE_URL=http://qsign:18080
 QSIGN_API_KEY=
 ```
 
+如需同时启用 HTTP 和正向 WS，先在同目录按上文生成 `onebot.env`，再新建 `compose.override.yaml`，写入以下内容。下方不带 `-f` 的 Compose 命令会合并这两个 YAML 文件，保留原有的 WebUI 映射和数据卷。
+
+```yaml
+services:
+  ga-onebot:
+    command: ["--plugin", "@luckylillia-dev/plugin-onebot11"]
+    env_file:
+      - ./onebot.env
+    environment:
+      ONEBOT_HTTP_HOST: "0.0.0.0"
+      ONEBOT_HTTP_PORT: "3000"
+      ONEBOT_WS_HOST: "0.0.0.0"
+      ONEBOT_WS_PORT: "3001"
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3001:3001"
+```
+
 **复用数据卷时注意密钥。** 仓库的 Compose 文件在 `.env` 未设置 `QSIGN_API_KEY` 时也会传入空字符串，覆盖已有密钥。如需沿用旧密钥，请从 `compose.yaml` 的 `environment` 中移除该项。使用密钥文件时也要移除该项，再挂载文件并配置 `QSIGN_API_KEY_FILE`。勿提交 `.env`、密钥、账号数据或日志。
 
 ```sh
+docker compose config --quiet
 docker compose pull
 docker compose up -d
 docker compose logs -f ga-onebot
