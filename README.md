@@ -19,18 +19,17 @@ docker run -d \
   --name ga-onebot \
   --restart unless-stopped \
   --stop-timeout 40 \
-  --add-host host.docker.internal=host-gateway \
-  -p 127.0.0.1:3080:3080 \
-  -p 127.0.0.1:3000:3000 \
-  -p 127.0.0.1:3001:3001 \
-  -v ga-onebot-data:/app/llbot/data \
+  -p 3080:3080 \
+  -p 3000:3000 \
+  -p 3001:3001 \
+  -v 修改为宿主机挂载的位置:/app/llbot/data \
   -e ONEBOT_HTTP_HOST=0.0.0.0 \
   -e ONEBOT_HTTP_PORT=3000 \
   -e ONEBOT_HTTP_TOKEN='替换为你的HTTP令牌' \
   -e ONEBOT_WS_HOST=0.0.0.0 \
   -e ONEBOT_WS_PORT=3001 \
   -e ONEBOT_WS_TOKEN='替换为你的WS令牌' \
-  -e QSIGN_BASE_URL=http://host.docker.internal:18080 \
+  -e QSIGN_BASE_URL=http://你的qsign地址:端口 \
   ghcr.io/gfriendyelin/ga-onebot:b5.3 \
   --plugin @luckylillia-dev/plugin-onebot11
 
