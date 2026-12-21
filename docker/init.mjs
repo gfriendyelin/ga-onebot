@@ -1,6 +1,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { randomUUID } from 'node:crypto'
 
 const pkg = '@luckylillia-dev/plugin-nt-protocol'
 const runtime = 'linux-3.2.36-55173'
@@ -14,6 +15,8 @@ export function initialize(data, image, env) {
     throw new Error('Existing instance is not managed by GA OneBot. Use a dedicated data volume.')
   }
   const previous = entry?.config.sign.qsign
+  if (env.QSIGN_AUTO_RECOVER !== undefined && !['true', 'false'].includes(env.QSIGN_AUTO_RECOVER)) throw new Error('QSIGN_AUTO_RECOVER must be true or false')
+  const autoRecover = env.QSIGN_AUTO_RECOVER === undefined ? previous?.autoRecover ?? true : env.QSIGN_AUTO_RECOVER === 'true'
   const baseUrl = (env.QSIGN_BASE_URL || previous?.baseUrl || '').replace(/\/$/, '')
   if (!/^https?:\/\/(?:\[[0-9a-fA-F:.]+\]|[^\s\\@:/?#]+)(?::[0-9]{1,5})?$/.test(baseUrl) || !URL.canParse(baseUrl)) {
     throw new Error('Set QSIGN_BASE_URL to the HTTP(S) origin of your dedicated QSign server')
@@ -53,17 +56,21 @@ export function initialize(data, image, env) {
   if (!entry) {
     settings.entries.push({ id: 'b5300001', name: pkg, config: {
       mode: 'direct', protocol: 'linux', autoLoginUin: '',
-      sign: { provider: 'qsign', qsign: { baseUrl, apiKey, runtime, requestTimeoutMs: 10000 } },
+      sign: { provider: 'qsign', qsign: { baseUrl, apiKey, runtime, requestTimeoutMs: 10000, autoRecover } },
     } })
     settings.trusted.push(pkg)
-  } else if (apiKey === previous.apiKey) {
+  } else if (apiKey === previous.apiKey && autoRecover === previous.autoRecover) {
     return
   } else {
     previous.apiKey = apiKey
+    previous.autoRecover = autoRecover
   }
   const next = config + '.ga-next'
   writeFileSync(next, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
   renameSync(next, config)
+  if (!entry && !existsSync(join(data, '.ga-managed-instance.json'))) {
+    writeFileSync(join(data, '.ga-managed-instance.json'), JSON.stringify({ schemaVersion: 1, id: randomUUID() }) + '\n', { flag: 'wx', mode: 0o600 })
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

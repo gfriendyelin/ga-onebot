@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { SigningError } from '../signing/types'
 import type { SigningDiagnostics, SigningErrorDetails } from '../signing/types'
@@ -74,6 +74,11 @@ export function acquireDeviceSession(directory: string, baseUrl: string, machine
       operation = 'sync-marker'
       fsyncSync(state)
     } finally { closeSync(state) }
+    if (process.platform !== 'win32') {
+      operation = 'sync-directory'
+      const directoryFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY)
+      try { fsyncSync(directoryFd) } finally { closeSync(directoryFd) }
+    }
   } catch (error) {
     if (held) {
       try { unlinkSync(lock) } catch {}

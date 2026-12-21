@@ -15,6 +15,9 @@ import { QSIGN_LINUX_PROFILE as profile } from '../../../src/qqProtocol/direct-l
 import { establishCommand, reportCommand } from '../../../src/qqProtocol/direct-lib/qsign/types'
 import { getProtocol } from '../../../src/support/utils/environment'
 import { generateEcdhKeyPair } from '../../../src/qqProtocol/direct-lib/ecdh'
+import path from 'node:path'
+import { getHostDataDir } from '../../../src/support/globalVars'
+import { QSignRecovery } from '../../../src/qqProtocol/direct-lib/qsign/recovery'
 
 const state = vi.hoisted(() => ({ sockets: [] as any[], guid: 16 }))
 vi.mock('../../../src/qqProtocol/direct-lib/machineGuid', () => ({ loadMachineGuidSync: () => Buffer.alloc(16, ++state.guid), overwriteMachineGuid: vi.fn() }))
@@ -102,9 +105,40 @@ async function onlineProtocol(handler: Parameters<typeof fixture>[0]) {
 }
 
 beforeEach(() => { state.sockets.length = 0; vi.mocked(getProtocol).mockReturnValue('linux') })
-afterEach(async () => { for (const client of clients.splice(0)) { client.disconnect(); await client.closeSigning() } vi.restoreAllMocks() })
+afterEach(async () => { for (const client of clients.splice(0)) { client.disconnect(); await client.closeSigning() } vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('QSign with the real DirectProtocolClient', () => {
+  it('replaces a failed managed client and reconstructs the current device without reporting unverified success', async () => {
+    const f = fixture(endpoint => endpoint === '/healthz' ? health : endpoint === '/sign' ? { value: { sign: 'xx' }, channel_requests: [] } : empty)
+    await f.client.connect()
+    await expect(f.client.sendCommand('wtlogin.login', Buffer.from('fixture'))).rejects.toBeInstanceOf(Error)
+    expect(f.client.getSigningStatus()?.recoveryRequired).toBe(true)
+    const managed = { ...sign, qsign: { ...sign.qsign, requestTimeoutMs: 1000, autoRecover: true } }
+    vi.spyOn(selection, 'getSigningSelection').mockReturnValue(managed)
+    vi.spyOn(storage, 'loadSession').mockReturnValue(null)
+    const calls: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async url => {
+      const endpoint = new URL(String(url)).pathname; calls.push(endpoint)
+      return Response.json(endpoint === '/healthz' ? health : empty)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const manager = new QSignRecovery(managed.qsign, { directory: path.join(getHostDataDir(), 'qsign-state'), installationFile: path.join(getHostDataDir(), 'fixture-instance.json'), guard: () => true, fetch: fetcher })
+    manager.select(f.client.getGuid().toString('hex')); manager.adopt()
+    const protocol = new DirectQQProtocol(new Context())
+    protocol['directClient'] = f.client
+    protocol['qsignRecovery'] = manager
+    protocol['bindDirectClientEvents'](f.client)
+    vi.spyOn(DirectProtocolClient.prototype, 'sendHeartbeat').mockResolvedValue()
+    state.guid = f.client.getGuid()[0] - 1
+    try {
+      await protocol['initDirectClient']()
+      expect(f.client.getSigningStatus()?.phase).toBe('closed')
+      expect(protocol['directClient']?.getGuid()).toEqual(f.client.getGuid())
+      expect(protocol['directClient']?.getSigningStatus()?.phase).toBe('prelogin')
+      expect(calls.indexOf('/channel/close')).toBeLessThan(calls.indexOf('/channel/session'))
+      expect(manager.status().stage).toBe('awaiting-login')
+    } finally { await protocol['stop']() }
+  })
   it('waits for the failed client to close and coalesces concurrent login retries', async () => {
     const { client } = fixture()
     vi.spyOn(selection, 'getSigningSelection').mockReturnValue(sign)

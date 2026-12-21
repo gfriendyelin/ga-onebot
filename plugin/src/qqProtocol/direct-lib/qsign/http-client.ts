@@ -141,6 +141,12 @@ export function createQSignHttpClient(input: unknown, options: { fetch?: typeof 
     get busy() { return active || queue.length > 0 },
     get activePost() { return activePost },
     get queued() { return queue.length },
+    closeSession: (machineId: string, signal?: AbortSignal) => {
+      if (!/^[0-9a-f]{32}$/.test(machineId) || /^0+$/.test(machineId)) return Promise.reject(new SigningError('CONFIG_INVALID', 'Invalid QSign recovery identity', 'new-attempt'))
+      return request('/channel/close', { machine_id: machineId }, value => {
+        if (object(value).ok !== true) return invalidResponse()
+      }, 0, undefined, signal)
+    },
     health: (signal?: AbortSignal) => request('/healthz', undefined, value => {
       const health = object(value)
       if (health.ok !== true || health.engine !== 'qsec-wrapper-node-linux' || health.channel_supported !== true) {

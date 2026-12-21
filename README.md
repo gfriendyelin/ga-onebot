@@ -2,7 +2,7 @@
 
 [集成与交接文档](docs/qsign-integration/README.md) · [上游同步与冲突处理](docs/qsign-integration/UPSTREAM_SYNC.md) · [测试记录](docs/qsign-integration/TEST_REPORT.md)
 
-为 LLBot 9.0.13 构建带 B5.4 QSign 适配的 NTQQ 协议插件镜像。使用 Direct 模式、Linux 3.2.36-55173 协议和外部 QSign 服务。目标平台为 `linux/amd64`。
+为 LLBot 9.0.13 构建带 B5.5 QSign 适配的 NTQQ 协议插件镜像。使用 Direct 模式、Linux 3.2.36-55173 协议和外部 QSign 服务。目标平台为 `linux/amd64`。
 
 插件源码保留了 Native 后端，未配置签名方式时默认选择 Native。**这个 Docker 镜像专用于 QSign**，首次启动会显式写入 QSign 配置，签名服务不可用时不会自动切换到 Native。
 
@@ -15,7 +15,7 @@
 **运行前，把 `替换为你的HTTP令牌` 和 `替换为你的WS令牌` 换成自己的长随机字符串。** 推荐两者分别设置，已有客户端可沿用原令牌。令牌直接写在命令里，可能保留在终端历史中，分享命令或截图前请先打码。
 
 ```sh
-docker pull ghcr.io/gfriendyelin/ga-onebot:b5.4
+docker pull ghcr.io/gfriendyelin/ga-onebot:b5.5
 
 docker run -d \
   --name ga-onebot \
@@ -34,7 +34,7 @@ docker run -d \
   -e ONEBOT_WS_PORT=3001 \
   -e ONEBOT_WS_TOKEN='替换为你的WS令牌' \
   -e QSIGN_BASE_URL=http://你的qsign地址:端口 \
-  ghcr.io/gfriendyelin/ga-onebot:b5.4 \
+  ghcr.io/gfriendyelin/ga-onebot:b5.5 \
   --plugin @luckylillia-dev/plugin-onebot11
 
 docker logs --tail 100 -f ga-onebot
@@ -107,6 +107,7 @@ docker logs --tail 100 -f ga-onebot
 | `QSIGN_BASE_URL` | 无，首次必填 | QSign 根地址。直接使用 `docker run` 时，已有配置可省略。已有数据卷拒绝切换到不同的签名服务地址。 |
 | `QSIGN_API_KEY` | 空字符串 | QSign 密钥。未传入时沿用已有密钥，显式传入空字符串会清空已有密钥。 |
 | `QSIGN_API_KEY_FILE` | 未设置 | 容器内的密钥文件路径。设置后必须省略 `QSIGN_API_KEY`，即使其值为空也会冲突。 |
+| `QSIGN_AUTO_RECOVER` | 新安装 `true` | 自动恢复本实例已接管的设备。只接受 `true`、`false`。直接 `docker run` 未传入时沿用已保存的设置。需要有效的数据卷进程锁。 |
 | `LLBOT_WEBUI_HOST` | `0.0.0.0` | WebUI 在容器内的监听地址。宿主机的访问范围由 `-p` 控制。 |
 | `LLBOT_WEBUI_PORT` | `3080` | WebUI 在容器内的端口。修改后需同步调整端口映射的最后一项。 |
 | `ONEBOT_HTTP_HOST` / `ONEBOT_HTTP_PORT` | 适配器默认 `127.0.0.1:3000` | 示例改为 `0.0.0.0:3000`，启用 HTTP API。 |
@@ -178,19 +179,26 @@ docker compose logs -f ga-onebot
 - B5.3 对短暂的本地文件占用进行有限重试。若回执结果未知，仍会保留恢复标记。复用已有数据前请核实原进程及签名会话状态，不要手动移除保护文件来绕过检查。
 - 镜像只更新自身管理的插件目录。切换签名服务请先核实原设备状态，再使用独立数据卷。升级前备份原数据卷。
 
-## B5.4 认证与设备恢复
+## B5.5 自动恢复
 
-B5.4 区分认证拒绝、设备锁占用、恢复记录残留及本地文件错误。HTTP 报错显示请求路径和状态码，文件错误显示操作阶段和系统错误码。WebUI 的 QSign 状态区域提供处理建议与“本机只读检查”，展示当前生效密钥是否为空、当前进程是否持锁及当前设备的文件是否存在。
+B5.5 默认开启自动恢复。新安装会登记本实例创建的设备。**从 B5.4 或更早版本升级时，先停止旧容器并复用原数据目录重建，再在 WebUI 点击一次“接管并恢复当前设备”，确认旧副本已停止。** 之后，归属明确的旧锁和异常退出记录由系统自动处理，无需手动寻找或删除文件。已在线的设备点击接管只登记归属，不中断当前登录。
 
-首次创建签名会话收到明确的 401/403，且没有成功会话、回调或未完成请求时，会等待本进程的设备锁和恢复记录释放。再次登录会等待旧错误客户端关闭后创建新客户端。已经建立过会话、请求超时或结果不明确时继续保留恢复记录。升级不会自动删除以前留下的文件，也不会重置远端签名服务。
+容器在调整权限和写入配置之前取得 `.ga-instance.lock` 的系统排他锁，正常退出或进程被终止后由内核释放。文件本身保留，不能手动删除或替换。同一数据卷的第二个 B5.5 实例会退出，并且不会修改权限。恢复还会检查继承的锁描述符，单独设置环境变量无法启用接管。NAS 文件系统需支持有效的文件锁，同一设备被复制到其他数据卷或其他主机使用时，本地锁无法排除冲突，请停止旧副本后再接管。
+
+自动恢复会等待旧客户端关闭，备份当前设备的记录，调用签名服务已有的 `/channel/close`，再进行正常初始化与 QQ 登录。它只处理当前设备，保留 QQ 登录文件、设备标识和配置，不重启整台签名服务，不需要挂载 Docker socket，也不会默认清空签名工作目录。持久化事务记录中途退出的阶段，备份位于协议插件的 `qsign-state/archive/`。
+
+接口返回 200 后仍需等待真实的 QQ 注册和心跳检查。WebUI 会显示等待网络、重建会话、等待扫码、验证上线或已恢复。登录凭据过期时需要正常扫码。连续三次恢复失败后暂停，等待用户修正问题后重试。关闭请求超时或中途退出导致结果不明时，保留记录并显示“重试当前设备恢复”，确认旧请求已经结束后再操作。普通断网仍使用已有自动重连，不会因此清空会话。
+
+B5.4 的认证错误分类与本机只读检查继续保留。首次创建会话明确收到 401/403 且没有成功会话或未完成请求时，释放本进程持有的记录。错误中显示接口、状态码或文件操作阶段，不记录密钥及登录票据。
 
 | 错误码 | 处理方式 |
 | --- | --- |
 | `AUTH_REJECTED` | 核对 `QSIGN_API_KEY`、服务端 API Token 和代理认证。`GET /healthz` 成功不能证明业务接口认证通过。 |
 | `DEVICE_IN_USE` | 正常停止使用同一设备的旧容器、重复任务及其他主机副本，再核对记录。不能凭 PID 猜测归属。 |
-| `RECOVERY_RECORD_PRESENT` | 停机并备份数据，核实专用签名会话状态后再处理当前设备的旧记录。 |
+| `RECOVERY_RECORD_PRESENT` | 已接管的设备自动恢复。旧版本首次升级在 WebUI 确认接管。 |
 | `LOCAL_STATE_ERROR` | 根据 `operation`、`systemCode` 检查可写挂载、`PUID/PGID`、NAS ACL、空间和配额。 |
-| `REMOTE_STATE_UNCERTAIN` | 上一次操作结果未知，保留现场并核实专用签名会话。 |
+| `REMOTE_STATE_UNCERTAIN` | 已管理设备可通过重建会话恢复。若关闭请求本身结果不明，暂停并等待确认后重试。 |
+| `RECOVERY_PAUSED` | 连续失败已达上限，查看恢复阶段和错误，修正后在 WebUI 重试。 |
 
 当前容器仍在运行时，可在 NAS 终端执行只读检查。`1000:1000` 改成自己的 `PUID:PGID`。检查不会发起登录或远端请求，也不会显示令牌、QQ 会话或完整设备标识。
 
@@ -200,19 +208,19 @@ docker exec --user 1000:1000 ga-onebot node /opt/ga-onebot/qsign-check.mjs
 
 检查以数据卷中上次保存的配置为准。它不能验证密钥是否匹配、真实写权限或远端会话。运行中的实例通常同时存在 `.lock` 和 `.recovery.json`。**请在所有旧实例停止后再判断是否残留。**
 
-若旧容器无法启动，可以用已拉取的 B5.4 镜像和旧容器的数据做离线只读检查。
+若旧容器无法启动，可以用已拉取的 B5.5 镜像和旧容器的数据做离线只读检查。
 
 ```sh
 docker run --rm --network none --read-only --user 1000:1000 \
   --volumes-from ga-onebot:ro --entrypoint node \
-  ghcr.io/gfriendyelin/ga-onebot:b5.4 /opt/ga-onebot/qsign-check.mjs
+  ghcr.io/gfriendyelin/ga-onebot:b5.5 /opt/ga-onebot/qsign-check.mjs
 ```
 
-需要人工恢复时，先正常停机并备份原数据目录，再核实旧实例全部退出、对应专用签名会话已恢复，最后将**当前设备对应**的残留记录移至数据目录之外备份。保留 `machine_guid.bin`、`qq-session-*.json` 和 `plugins.json`，不要清空整个 `qsign-state`。详细步骤见[恢复手册](docs/qsign-integration/RECOVERY.md)。
+自动恢复无法进行时，按具体错误处理认证、存储或设备占用问题。保留 `machine_guid.bin`、`qq-session-*.json`、`plugins.json` 及恢复事务，不要清空整个 `qsign-state`。详细步骤和异常情况见[恢复手册](docs/qsign-integration/RECOVERY.md)。
 
 ## 构建
 
-[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.4`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
+[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.5`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
 
 每次通过容器检查后，工作流会先上传 `ga-onebot-linux-amd64` 离线包到本次运行的 Artifacts，保留 14 天。下载并解压后，可在文件所在目录校验和导入镜像。
 
@@ -224,7 +232,7 @@ docker load -i ga-onebot.tar.gz
 导入后可在配置好 `.env` 的 Compose 目录执行 `docker compose up -d --pull never`。本地构建可使用以下命令。
 
 ```sh
-docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.4 .
+docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.5 .
 ```
 
 ## 来源

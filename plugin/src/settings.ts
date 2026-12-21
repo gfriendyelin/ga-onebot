@@ -19,6 +19,7 @@ export function createNTProtocolSchema(platform: NodeJS.Platform = process.platf
           apiKey: Schema.string().pattern(/^[\x21-\x7e]{0,512}$/).role('secret').default('').description('QSign API Key'),
           runtime: Schema.const('linux-3.2.36-55173').default('linux-3.2.36-55173').description('Linux 3.2.36-55173'),
           requestTimeoutMs: Schema.number().min(1000).max(60000).step(1).default(10000).description('请求超时（毫秒）'),
+          autoRecover: Schema.boolean().default(true).description('自动恢复已由本实例接管的设备，需要 Docker 数据卷进程锁'),
         }).required(),
       }),
     ]).default({ provider: 'native' }).description('签名后端（QSign仅限纯协议Linux，修改后需重启进程）'),

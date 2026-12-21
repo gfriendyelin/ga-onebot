@@ -2,14 +2,17 @@
 set -eu
 umask 077
 
+if [ "${GA_LOCKED_CHILD-}" != 1 ]; then
+  exec env NODE_OPTIONS='' NODE_PATH='' /usr/local/bin/node --no-addons /opt/ga-onebot/locked-run.mjs "$@"
+fi
+
+NODE_OPTIONS='' NODE_PATH='' /usr/local/bin/node --no-addons /opt/ga-onebot/check-lock.mjs
+
 uid=$(id -u)
 gid=$(id -g)
 if [ "$uid" = 0 ]; then
-  export PUID="${PUID-1000}" PGID="${PGID-1000}"
-  # The privileged helper imports only Node builtins. Do not preload user code.
-  NODE_OPTIONS='' NODE_PATH='' /usr/local/bin/node --no-addons /opt/ga-onebot/permissions.mjs
-  exec /usr/bin/setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --no-new-privs \
-    /bin/sh /opt/ga-onebot/entrypoint.sh "$@"
+  echo 'GA OneBot: locked child must run as a non-root user.' >&2
+  exit 1
 fi
 
 # Also allow an explicit non-root docker --user if the volume is already writable.

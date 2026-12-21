@@ -39,7 +39,27 @@ function mountTable() {
 }
 
 function managed(name) {
-  return directories.has(name) || name === 'manager.json'
+  return directories.has(name) || ['manager.json', '.ga-instance.lock', '.ga-managed-instance.json'].includes(name)
+}
+
+export function openInstanceLock(data) {
+  const root = checkDataPath(data, mountTable())
+  if (realpathSync(root) !== root) throw new Error('The data mount must not be a symlink')
+  checkVolumeNames(readdirSync(root))
+  const file = root + '/.ga-instance.lock'
+  const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  const st = fstatSync(fd)
+  if (!st.isFile() || st.nlink !== 1) { closeSync(fd); throw new Error('Invalid instance lock file') }
+  return fd
+}
+
+export function verifyInstanceLock(data) {
+  const fd = fstatSync(3)
+  const file = lstatSync(data + '/.ga-instance.lock')
+  if (!fd.isFile() || fd.nlink !== 1 || file.isSymbolicLink() || fd.dev !== file.dev || fd.ino !== file.ino ||
+      !/\bFLOCK\s+ADVISORY\s+WRITE\b/.test(readFileSync('/proc/self/fdinfo/3', 'utf8'))) {
+    throw new Error('Instance filesystem lock is not held')
+  }
 }
 
 export function checkVolumeNames(names) {

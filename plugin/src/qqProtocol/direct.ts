@@ -51,6 +51,9 @@ import { getSigningSelection, setSelectedSigningStatus } from './direct-lib/sign
 import { SigningError } from './direct-lib/signing/types'
 import { QSIGN_SESSION_PROFILE } from './direct-lib/profiles/qsign-linux'
 import type { SessionProfile } from './direct-lib/profiles'
+import path from 'node:path'
+import { getHostDataDir } from '../support/globalVars'
+import { QSignRecovery } from './direct-lib/qsign/recovery'
 
 // Outlives the protocol plugin: native sign binds its relay to the first client and cannot rebind, so switching
 // the plugin off only disconnects it and switching it back on picks the same one up
@@ -67,6 +70,38 @@ export class DirectQQProtocol extends QQProtocolBase {
   private qsignInitTask?: Promise<void>
   private qsignInitRequested = false
   private qsignStopping = false
+  private qsignRecovery?: QSignRecovery
+  private recoveryRequested = false
+  private recoveryReconnectAttempt = 0
+  private readonly recoveryAbort = new AbortController()
+
+  async recoverSigning(adopt = false): Promise<void> {
+    if (!this.qsignRecovery || this.qsignStopping || this.disposed || this.qsignInitTask || (this.selfInfo.online && !adopt)) {
+      throw new SigningError('STALE_CONTEXT', '签名恢复暂不可用，请等待当前操作完成', 'new-attempt')
+    }
+    if (adopt) this.qsignRecovery.adopt()
+    else this.qsignRecovery.retry()
+    if (this.selfInfo.online) return
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null }
+    this.manualLogout = false
+    this.recoveryRequested = true
+    this.recoveryReconnectAttempt = 0
+    void this.initDirectClient().then(() => this.ensureQrLoop()).catch(error => {
+      this.authTokenStatus.loginError = error instanceof SigningError ? error.message : '签名恢复失败，请检查状态'
+    })
+  }
+
+  private verifyRecoveryOnline(client: DirectProtocolClient) {
+    this.recoveryReconnectAttempt = 0
+    if (!this.qsignRecovery || !this.qsignRecovery.status().managed || !['initializing', 'awaiting-login', 'verifying'].includes(this.qsignRecovery.status().stage)) return
+    this.qsignRecovery.verifying()
+    void client.sendHeartbeat().then(() => {
+      if (client === this.directClient && this.selfInfo.online && client.getSigningStatus()?.phase === 'online') this.qsignRecovery?.complete()
+    }).catch(error => {
+      this.qsignRecovery?.failed(error instanceof SigningError ? error.code : 'HTTP_UNAVAILABLE')
+      if (!this.qsignStopping && client === this.directClient) client.disconnect()
+    })
+  }
   private directPendingToken: string = ''
   // poll 和登录要用的凭证 (sig / tgtgtKey); base.qrResult 只是展示缓存
   private directQrResult: QrCodeResult | null = null
@@ -180,6 +215,7 @@ export class DirectQQProtocol extends QQProtocolBase {
   /** Disconnects but keeps the saved session, so switching the plugin back on logs in without a QR code. */
   protected async stop(): Promise<void> {
     this.qsignStopping = true
+    this.recoveryAbort.abort()
     this.qsignInitRequested = false
     if (!this.qsignSelected) this.tokenWatcher.stop()
     // Cancels a QR poll or an init still running
@@ -827,9 +863,14 @@ export class DirectQQProtocol extends QQProtocolBase {
       if (!this.qsignSelected) return false
       const status = client?.getSigningStatus()
       return this.manualLogout || this.qsignStopping || this.disposed || client !== this.directClient ||
-        !status || status.recoveryRequired || status.phase === 'closed' || status.phase === 'error'
+        !status || ((status.recoveryRequired || status.phase === 'closed' || status.phase === 'error') &&
+          !this.qsignRecovery?.canAutoRetry(status.lastError?.code))
     }
     if (this.qsignSelected ? blocked() : !(authTokenUtil.reload() || process.env.AUTH_TOKEN || '').trim()) return
+    if (this.qsignRecovery?.status().managed) {
+      attempt = Math.max(attempt, this.recoveryReconnectAttempt)
+      this.recoveryReconnectAttempt = Math.min(attempt + 1, 16)
+    }
     const delay = Math.min(DirectQQProtocol.RECONNECT_MS * 2 ** attempt, DirectQQProtocol.RECONNECT_MAX_MS)
     const token = this.initToken
     this.reconnectTimer = setTimeout(async () => {
@@ -863,7 +904,12 @@ export class DirectQQProtocol extends QQProtocolBase {
             catch (error) { lastError = error }
           } while (this.qsignInitRequested && !this.qsignStopping && !this.disposed)
         } finally { this.directInitInFlight = false; this.qsignInitTask = undefined }
-        if (lastError) throw lastError
+        if (lastError) {
+          const code = lastError instanceof SigningError ? lastError.code : undefined
+          this.qsignRecovery?.failed(code)
+          if (this.qsignRecovery?.canAutoRetry(code)) this.scheduleReconnect()
+          throw lastError
+        }
       })()
     }
     // 优先用 watcher 校验过的那份: 文件期间可能又被改了
@@ -905,14 +951,18 @@ export class DirectQQProtocol extends QQProtocolBase {
     this.manualLogout = false
     this.restoreError = null
     const myToken = ++this.initToken
+    const recoveryRequested = this.recoveryRequested
+    this.recoveryRequested = false
     const previousClient = this.directClient ?? (this.qsignSelected ? sharedClient : undefined)
-    if (this.qsignSelected && previousClient && ['error', 'closed'].includes(previousClient.getSigningStatus()?.phase ?? '')) {
+    if (this.qsignSelected && previousClient && ['error', 'closed', 'recovery-required'].includes(previousClient.getSigningStatus()?.phase ?? '') &&
+      (previousClient.getSigningStatus()?.phase !== 'recovery-required' || recoveryRequested || this.qsignRecovery?.canAutoRetry(previousClient.getSigningStatus()?.lastError?.code))) {
       for (const [event, listener] of this.clientListeners) previousClient.off(event, listener)
       this.clientListeners = []
       if (this.directStopHeartbeat) { this.directStopHeartbeat(); this.directStopHeartbeat = null }
       const onError = () => {}
       previousClient.on('error', onError)
       try {
+        this.qsignRecovery?.closingClient()
         await previousClient.prepareQSignShutdown()
         previousClient.disconnect()
         await previousClient.closeSigning()
@@ -961,6 +1011,7 @@ export class DirectQQProtocol extends QQProtocolBase {
       this.directClient = sharedClient
       this.bindDirectClientEvents(sharedClient)
     }
+    let createdSigningClient = false
     if (!this.directClient) {
       this.directClient = sharedClient = new DirectProtocolClient({
         ...(this.qsignSelected ? { sign: this.signingSelection } : {}),
@@ -970,9 +1021,16 @@ export class DirectQQProtocol extends QQProtocolBase {
         cdn: getCdn(),
       })
       this.bindDirectClientEvents(this.directClient)
-      if (this.qsignSelected) {
+      if (this.signingSelection.provider === 'qsign') {
         const signingClient = this.directClient
-        setSelectedSigningStatus(() => signingClient.getSigningStatus()!)
+        createdSigningClient = true
+        this.qsignRecovery ??= new QSignRecovery(this.signingSelection.qsign, {
+          directory: path.join(getHostDataDir(), 'qsign-state'),
+          installationFile: path.join(process.env.LLBOT_DATA_DIR || path.resolve('data'), '.ga-managed-instance.json'),
+        })
+        setSelectedSigningStatus(() => ({ ...signingClient.getSigningStatus()!, recovery: this.qsignRecovery!.status() }))
+        this.qsignRecovery.select(signingClient.getGuid().toString('hex'))
+        this.qsignRecovery.registerFresh()
       }
     } else {
       this.directClient.syncProfile()
@@ -984,6 +1042,12 @@ export class DirectQQProtocol extends QQProtocolBase {
         const g = Buffer.from(persisted.guid, 'hex')
         if (!g.equals(this.directClient.getGuid())) this.directClient.setGuid(g)
       }
+    }
+
+    if (createdSigningClient) {
+      try { await this.qsignRecovery!.prepare(this.recoveryAbort.signal) }
+      catch (error) { await this.directClient.closeSigning(); throw error }
+      if (this.qsignStopping || this.initToken !== myToken) return
     }
 
     if (persisted) {
@@ -1069,6 +1133,7 @@ export class DirectQQProtocol extends QQProtocolBase {
         void this.directClient.startSsoReport()
         if (isMobile) this.resetPasswordLoginState('online', { uin: session.uin })
         this.maybeEmitOnline()
+        this.verifyRecoveryOnline(this.directClient)
         // 恢复的 session 可能没有 nick
         if (!this.selfInfo.nick) {
           this.scheduleFetchSelfNick(() => this.initToken === myToken && this.directClient?.getSession() === session)
@@ -1084,6 +1149,7 @@ export class DirectQQProtocol extends QQProtocolBase {
     if (this.initToken !== myToken) return
     if (this.qsignSelected && !this.directClient.isLoggedIn) this.directClient.setUin(undefined)
     if (!this.directClient.isConnected) await this.directClient.connect()
+    this.qsignRecovery?.awaitingLogin()
     if (this.initToken !== myToken) return
     if (!this.canQrLogin()) {
       await this.directClient.acquirePreLoginToken()
@@ -1133,6 +1199,8 @@ export class DirectQQProtocol extends QQProtocolBase {
     })
     on('error', (err: Error) => {
       this.logger.warn('Direct client error:', err.message)
+      const signing = client.getSigningStatus()
+      if (signing && (signing.recoveryRequired || signing.phase === 'error') && this.qsignRecovery?.canAutoRetry(signing.lastError?.code)) this.scheduleReconnect()
     })
     on('connected', () => {
       this.lastConnectedTime = Date.now()
@@ -1267,6 +1335,7 @@ export class DirectQQProtocol extends QQProtocolBase {
     // 断线重连时用它恢复 session
     this.runtimeUinOverride = String(uin)
     this.maybeEmitOnline()
+    this.verifyRecoveryOnline(client)
     if (!this.selfInfo.nick) {
       this.scheduleFetchSelfNick(() => this.qrPollToken === myToken && client.getSession() === session)
     }

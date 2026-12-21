@@ -19,6 +19,7 @@ export interface QSignConfig {
   readonly apiKey: string
   readonly runtime: typeof QSIGN_RUNTIME
   readonly requestTimeoutMs: number
+  readonly autoRecover?: boolean
 }
 
 export function normalizeQSignConfig(input: unknown): QSignConfig {
@@ -35,5 +36,6 @@ export function normalizeQSignConfig(input: unknown): QSignConfig {
   if (value.runtime !== QSIGN_RUNTIME) throw new SigningError('UNSUPPORTED_PROFILE', 'QSign requires the Linux 55173 runtime', 'new-attempt')
   const requestTimeoutMs = value.requestTimeoutMs === undefined ? limits.requestTimeoutMs : value.requestTimeoutMs
   if (typeof requestTimeoutMs !== 'number' || !Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 60000) return invalid()
-  return Object.freeze({ baseUrl: url.origin, apiKey, runtime: QSIGN_RUNTIME, requestTimeoutMs })
+  if (value.autoRecover !== undefined && typeof value.autoRecover !== 'boolean') return invalid()
+  return Object.freeze({ baseUrl: url.origin, apiKey, runtime: QSIGN_RUNTIME, requestTimeoutMs, ...(value.autoRecover !== undefined ? { autoRecover: value.autoRecover as boolean } : {}) })
 }

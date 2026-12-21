@@ -34,7 +34,10 @@ try {
   assert.ok(ready, 'LLBot WebUI did not start')
   const uid = Number(process.env.PUID ?? 1000)
   const gid = Number(process.env.PGID ?? 1000)
-  const status = readFileSync('/proc/' + child.pid + '/status', 'utf8')
+  const descendants = readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim().split(/\s+/).filter(Boolean)
+  assert.equal(descendants.length, 1, 'The launcher must supervise one LLBot process')
+  const appPid = Number(descendants[0])
+  const status = readFileSync('/proc/' + appPid + '/status', 'utf8')
   // Verify real/effective/saved/fs credentials of the running LLBot process, not the fixture.
   for (const [field, id] of [['Uid', uid], ['Gid', gid]]) {
     const line = status.split('\n').find(s => s.startsWith(field + ':'))
@@ -45,6 +48,14 @@ try {
   assert.match(status, /^NoNewPrivs:\s+1$/m)
   assert.match(status, /^CapEff:\s+0+$/m)
   const data = process.env.LLBOT_DATA_DIR
+  assert.ok(statSync(join(data, '.ga-instance.lock')).isFile())
+  const contender = spawnSync('/bin/sh', ['/opt/ga-onebot/entrypoint.sh'], {
+    env: { ...process.env, GA_LOCKED_CHILD: '', GA_INSTANCE_LOCK_FD: '', PUID: String(process.getuid() === 0 ? uid + 1 : uid), PGID: String(gid) },
+    encoding: 'utf8', timeout: 5000,
+  })
+  assert.notEqual(contender.status, 0)
+  assert.match(contender.stderr, /already locked/)
+  assert.equal(statSync(data).uid, uid, 'The losing instance must not repair ownership')
   const file = join(data, 'instances/default/plugins.json')
   for (const path of [data, join(data, '.home'), join(data, 'instances'), file, join(data, 'plugins/nt-protocol-qsign/.ga-onebot-revision')]) {
     const stat = statSync(path)

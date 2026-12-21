@@ -1,4 +1,4 @@
-// GA OneBot B5.4 default instance. Read only. No HTTP requests or login.
+// GA OneBot B5.5 default instance. Read only. No HTTP requests or login.
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -33,6 +33,7 @@ function run() {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
       url.pathname !== '/' || url.search || url.hash) throw new Error()
   console.log('上次写入插件配置的 QSign API Key 为' + (sign.qsign.apiKey ? '非空值（未验证是否正确）' : '空值'))
+  console.log('配置中的自动恢复' + (sign.qsign.autoRecover === true ? '已启用' : '未启用'))
 
   const host = path.join(root, 'plugin-data', plugin.replace('/', '+'))
   inspect(path.dirname(host), 'plugin-data', 'dir')
@@ -58,7 +59,7 @@ function run() {
   for (const [i, suffix] of suffixes.entries()) console.log('当前设备 ' + suffix + (matches[i] ? ' 存在' : ' 未找到'))
   if (matches.some(Boolean)) {
     const prefix = key.slice(0, 12)
-    const unique = names.filter(n => n.startsWith(prefix)).every(n => suffixes.some(s => n === key + s))
+    const unique = names.filter(n => n.startsWith(prefix) && /^[a-f0-9]{64}\.(lock|recovery\.json)$/.test(n)).every(n => suffixes.some(s => n === key + s))
     console.log(unique ? '本机核对用文件名前缀 ' + prefix : '文件名前缀不唯一，请勿移动任何文件。')
   }
   console.log('其他设备或地址的状态文件数量 ' +

@@ -70,6 +70,7 @@ export type SigningErrorCode =
   | 'DEVICE_IN_USE'
   | 'RECOVERY_RECORD_PRESENT'
   | 'LOCAL_STATE_ERROR'
+  | 'RECOVERY_PAUSED'
   | 'HTTP_UNAVAILABLE'
   | 'RESPONSE_INVALID'
   | 'SIGN_FAILED'
@@ -96,6 +97,17 @@ export interface SigningDiagnostics {
   readonly recoveryRecordPresent?: boolean
   readonly directoryPresent?: boolean
   readonly filesystemError?: SigningErrorDetails
+}
+
+export interface SigningRecovery {
+  readonly stage: 'disabled' | 'unmanaged' | 'ready' | 'closing-client' | 'waiting-network' | 'prepared' | 'closing' | 'closed' | 'initializing' | 'awaiting-login' | 'verifying' | 'uncertain' | 'paused' | 'recovered'
+  readonly attempt: number
+  readonly managed: boolean
+  readonly canAdopt: boolean
+  readonly canRetry: boolean
+  readonly startedAt?: number
+  readonly updatedAt?: number
+  readonly lastError?: string
 }
 
 export class SigningError extends Error {
@@ -136,6 +148,7 @@ export interface SigningStatus {
   readonly recoveryRequired: boolean
   readonly lastError?: Readonly<{ code: SigningErrorCode; message: string; details?: Readonly<SigningErrorDetails> }>
   readonly diagnostics?: SigningDiagnostics
+  readonly recovery?: SigningRecovery
 }
 
 export interface BackendContext {

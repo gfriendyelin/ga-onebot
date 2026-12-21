@@ -8,6 +8,8 @@ volume=$(docker volume create)
 trap 'docker volume rm "$volume" >/dev/null' EXIT
 mkdir "$fixture/data" "$fixture/outside"
 
+docker run --rm --network none -i -v "$volume:$target" --entrypoint node "$image" --input-type=module < docker/lock-smoke.mjs
+
 smoke() {
   docker run --rm --network none -i --entrypoint node "$@" "$image" --input-type=module < docker/smoke.mjs
 }

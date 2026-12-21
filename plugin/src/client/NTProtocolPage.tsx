@@ -338,7 +338,11 @@ const NTProtocolPage: React.FC = () => {
       {!disabled && info?.ntProtocol && info.sign?.provider !== 'qsign' && (info.mode === 'direct' || bridge?.session === 'running') && tokenStatus && !tokenFormShown && (
         <AuthTokenCard status={tokenStatus} onChanged={() => pollNow.current()} />
       )}
-      {info?.sign && (info.sign.provider === 'qsign' || info.sign.restartRequired) && <QSignStatus status={info.sign} />}
+      {info?.sign && (info.sign.provider === 'qsign' || info.sign.restartRequired) && <QSignStatus status={info.sign} onRefresh={() => pollNow.current()} onRecover={async adopt => {
+        const response = await ctx.fetch('/api/sign/recover', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GA-Recovery': '1' }, body: JSON.stringify({ action: adopt ? 'adopt' : 'retry', confirmExclusive: true }) })
+        const result = await response.json()
+        if (!response.ok || !result.success) throw new Error(result.message || '恢复请求失败')
+      }} />}
       {body}
     </div>
   )
