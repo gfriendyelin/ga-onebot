@@ -67,6 +67,9 @@ export type SigningErrorCode =
   | 'CONFIG_INVALID'
   | 'UNSUPPORTED_PROFILE'
   | 'AUTH_REJECTED'
+  | 'DEVICE_IN_USE'
+  | 'RECOVERY_RECORD_PRESENT'
+  | 'LOCAL_STATE_ERROR'
   | 'HTTP_UNAVAILABLE'
   | 'RESPONSE_INVALID'
   | 'SIGN_FAILED'
@@ -78,11 +81,29 @@ export type SigningErrorCode =
 
 export type SigningRetry = 'safe-before-dispatch' | 'new-attempt' | 'operator-recovery'
 
+export interface SigningErrorDetails {
+  readonly endpoint?: string
+  readonly httpStatus?: number
+  readonly operation?: string
+  readonly systemCode?: string
+}
+
+export interface SigningDiagnostics {
+  readonly apiKeyConfigured: boolean
+  readonly deviceKnown: boolean
+  readonly leaseHeld: boolean
+  readonly lockPresent?: boolean
+  readonly recoveryRecordPresent?: boolean
+  readonly directoryPresent?: boolean
+  readonly filesystemError?: SigningErrorDetails
+}
+
 export class SigningError extends Error {
   constructor(
     readonly code: SigningErrorCode,
     message: string,
     readonly retry: SigningRetry,
+    readonly details?: Readonly<SigningErrorDetails>,
   ) {
     super(message)
     this.name = 'SigningError'
@@ -113,7 +134,8 @@ export interface SigningStatus {
   readonly httpBusy?: boolean
   readonly restartRequired: boolean
   readonly recoveryRequired: boolean
-  readonly lastError?: Readonly<{ code: SigningErrorCode; message: string }>
+  readonly lastError?: Readonly<{ code: SigningErrorCode; message: string; details?: Readonly<SigningErrorDetails> }>
+  readonly diagnostics?: SigningDiagnostics
 }
 
 export interface BackendContext {

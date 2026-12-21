@@ -84,11 +84,11 @@ export function createQSignHttpClient(input: unknown, options: { fetch?: typeof 
       receivedHeaders = true
       if (response.status === 401 || response.status === 403) {
         void response.body?.cancel().catch(() => {})
-        throw new SigningError('AUTH_REJECTED', 'QSign authentication was rejected', 'new-attempt')
+        throw new SigningError('AUTH_REJECTED', `QSign authentication was rejected (${endpoint}, HTTP ${response.status})`, 'new-attempt', { endpoint, httpStatus: response.status })
       }
       if (!response.ok) {
         void response.body?.cancel().catch(() => {})
-        throw new SigningError(body === undefined ? 'HTTP_UNAVAILABLE' : 'REMOTE_STATE_UNCERTAIN', 'QSign HTTP operation failed', body === undefined ? 'new-attempt' : 'operator-recovery')
+        throw new SigningError(body === undefined ? 'HTTP_UNAVAILABLE' : 'REMOTE_STATE_UNCERTAIN', `QSign HTTP operation failed (${endpoint}, HTTP ${response.status})`, body === undefined ? 'new-attempt' : 'operator-recovery', { endpoint, httpStatus: response.status })
       }
       if (!response.body) return invalidResponse()
       const reader = response.body.getReader()
@@ -118,7 +118,7 @@ export function createQSignHttpClient(input: unknown, options: { fetch?: typeof 
           throw new QSignOfflineError(endpoint)
         }
         if (error instanceof SigningError && error.retry === 'operator-recovery') throw error
-        throw new SigningError('REMOTE_STATE_UNCERTAIN', `QSign POST outcome is uncertain (${endpoint})`, 'operator-recovery')
+        throw new SigningError('REMOTE_STATE_UNCERTAIN', `QSign POST outcome is uncertain (${endpoint})`, 'operator-recovery', { endpoint })
       }
       if (body === undefined && error instanceof SigningError && error.retry === 'operator-recovery') throw new SigningError('RESPONSE_INVALID', 'Invalid QSign health response', 'new-attempt')
       if (error instanceof SigningError) throw error

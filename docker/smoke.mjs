@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
@@ -57,6 +57,15 @@ try {
   assert.equal(matches.length, 1)
   assert.equal(matches[0].config.sign.provider, 'qsign')
   assert.ok(!matches[0].config.autoLoginUin)
+  const before = readFileSync(file, 'utf8')
+  const diagnostic = spawnSync(process.execPath, ['/opt/ga-onebot/qsign-check.mjs'], {
+    encoding: 'utf8', uid, gid, timeout: 5000,
+    env: { ...process.env, LLBOT_DATA_DIR: data },
+  })
+  assert.equal(diagnostic.status, 0, 'Read-only QSign diagnosis failed')
+  assert.ok(diagnostic.stdout.includes('API Key'))
+  assert.ok(!diagnostic.stdout.includes('http://127.0.0.1:18080'))
+  assert.equal(readFileSync(file, 'utf8'), before)
 } finally {
   server.close()
   if (child.exitCode === null) child.kill('SIGTERM')

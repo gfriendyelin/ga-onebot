@@ -77,7 +77,7 @@ describe('QSign HTTP contracts', () => {
 
   it('reports authentication rejection without exposing the response body or API key', async () => {
     const http = client(vi.fn(async () => response({ error: 'fixture-secret' }, 403)))
-    await expect(http.poll(identity)).rejects.toMatchObject({ code: 'AUTH_REJECTED', message: 'QSign authentication was rejected' })
+    await expect(http.poll(identity)).rejects.toMatchObject({ code: 'AUTH_REJECTED', details: { endpoint: '/channel/poll', httpStatus: 403 } })
   })
 
   it.each(['{bad json', '[1,2]', '{"ok":false,"requests":[]}', '{"ok":true,"requests":null}'])('rejects malformed POST JSON as consumed state', async text => {

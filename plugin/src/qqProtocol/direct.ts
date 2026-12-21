@@ -905,6 +905,22 @@ export class DirectQQProtocol extends QQProtocolBase {
     this.manualLogout = false
     this.restoreError = null
     const myToken = ++this.initToken
+    const previousClient = this.directClient ?? (this.qsignSelected ? sharedClient : undefined)
+    if (this.qsignSelected && previousClient && ['error', 'closed'].includes(previousClient.getSigningStatus()?.phase ?? '')) {
+      for (const [event, listener] of this.clientListeners) previousClient.off(event, listener)
+      this.clientListeners = []
+      if (this.directStopHeartbeat) { this.directStopHeartbeat(); this.directStopHeartbeat = null }
+      const onError = () => {}
+      previousClient.on('error', onError)
+      try {
+        await previousClient.prepareQSignShutdown()
+        previousClient.disconnect()
+        await previousClient.closeSigning()
+      } finally { previousClient.off('error', onError) }
+      if (sharedClient === previousClient) sharedClient = null
+      if (this.directClient === previousClient) this.directClient = null
+      if (this.qsignStopping || this.disposed || this.initToken !== myToken) return
+    }
     this.qrPollToken++
     // 不然会复用上一个账号的码
     this.resetQrState()

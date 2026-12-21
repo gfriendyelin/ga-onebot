@@ -128,7 +128,7 @@ describe('device release under file contention', () => {
     expect(calls).toBeGreaterThan(1)
     expect(calls).toBeLessThan(10)
     expect(files().some(n => n.endsWith('.recovery.json'))).toBe(true)
-    expect(provider.status()).toMatchObject({ recoveryRequired: true, lastError: { code: 'REMOTE_STATE_UNCERTAIN', message: expect.stringContaining('EBUSY') } })
+    expect(provider.status()).toMatchObject({ recoveryRequired: true, lastError: { code: 'LOCAL_STATE_ERROR', message: expect.stringContaining('EBUSY') } })
     expect(JSON.stringify(provider.status())).not.toContain('private-path')
   })
 })

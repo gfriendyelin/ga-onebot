@@ -7,7 +7,7 @@ import { createQSignHttpClient, QSignOfflineError } from './http-client'
 import type { QSignHttpClient } from './http-client'
 import { createChannelManager } from './channel-manager'
 import type { ChannelManager } from './channel-manager'
-import { acquireDeviceSession } from './session-manager'
+import { acquireDeviceSession, inspectDeviceSession } from './session-manager'
 import type { DeviceSession } from './session-manager'
 import { sameStamp, validCommand, validateIdentity, validateStamp, validUin } from './types'
 import type { ChannelEvent } from './types'
@@ -32,6 +32,7 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
   let closing: Promise<void> | undefined
   let attaching = false
   let recoveryRequired = false
+  let sessionEstablished = false
   let lastError: SigningStatus['lastError']
 
   const cancelPoll = () => {
@@ -50,7 +51,7 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
     channel?.close()
     http?.close()
     if (error) {
-      lastError = { code: error.code, message: error.message }
+      lastError = { code: error.code, message: error.message, ...(error.details ? { details: { ...error.details } } : {}) }
       try { context?.reportError(error) } catch {}
     }
   }
@@ -61,8 +62,9 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
       suspend(error)
       return
     }
-    recoveryRequired ||= error.retry === 'operator-recovery' || !!http?.activePost || !!channel?.pending
-    lastError = { code: error.code, message: error.message }
+    recoveryRequired ||= error.retry === 'operator-recovery' || !!http?.activePost || !!channel?.pending ||
+      (error.code === 'AUTH_REJECTED' && sessionEstablished)
+    lastError = { code: error.code, message: error.message, ...(error.details ? { details: { ...error.details } } : {}) }
     phase = recoveryRequired ? 'recovery-required' : 'error'
     cancelPoll()
     channel?.close()
@@ -154,7 +156,7 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
     try { await lease?.release(!dirty) } catch (error) {
       recoveryRequired = true
       const message = error instanceof SigningError ? error.message : 'QSign local ownership cleanup requires operator recovery'
-      lastError = { code: 'REMOTE_STATE_UNCERTAIN', message }
+      lastError = { code: error instanceof SigningError ? error.code : 'REMOTE_STATE_UNCERTAIN', message, ...(error instanceof SigningError && error.details ? { details: { ...error.details } } : {}) }
       // The host logger may already have been disposed. Never log raw fs errors or paths.
       console.warn('[QSign]', message)
     }
@@ -219,10 +221,10 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
       if (machineId && identity.machineId !== machineId) throw new SigningError('RESTART_REQUIRED', 'Changing the QSign device requires a process restart', 'new-attempt')
       const resuming = phase === 'suspended'
       const owner = { stamp, identity }
+      machineId = identity.machineId
       current = owner
       try {
         lease ??= acquireDeviceSession(options.stateDirectory, config.baseUrl, identity.machineId)
-        machineId = identity.machineId
         previous = stamp
         channel = makeChannel(owner, identity.uin !== '0')
         attaching = true
@@ -233,11 +235,23 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
           assertCurrent(stamp)
         }
         const events = await http!.session(identity, now() + config.requestTimeoutMs, context!.signal)
+        sessionEstablished = true
         assertCurrent(stamp)
         accept(events, owner)
         phase = identity.uin === '0' ? 'prelogin' : 'authenticating'
       } catch (error) {
-        if (current === owner) failure(error as SigningError)
+        if (current === owner) {
+          const rejectedFirstSession = error instanceof SigningError && error.code === 'AUTH_REJECTED' &&
+            !sessionEstablished && !resuming && !recoveryRequired && !http?.activePost &&
+            !channel?.pending && !transition && !!lease
+          failure(error as SigningError)
+          // The first session was explicitly rejected, before any callbacks or
+          // accepted session. Await the owned release before a new client starts.
+          if (rejectedFirstSession) {
+            try { await lease!.release(true); lease = undefined }
+            catch (cleanupError) { failure(cleanupError as SigningError) }
+          }
+        }
         throw error
       } finally { if (current === owner) attaching = false }
     },
@@ -350,6 +364,7 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
         provider: 'qsign', phase, runtime: config.runtime, channelPending: channel?.pending ?? 0,
         channelDeferred: channel?.deferred ?? 0, httpBusy: http?.busy ?? false,
         restartRequired: false, recoveryRequired, ...(lastError ? { lastError: { ...lastError } } : {}),
+        diagnostics: { apiKeyConfigured: !!config.apiKey, leaseHeld: !!lease, ...inspectDeviceSession(options.stateDirectory, config.baseUrl, machineId) },
       }
     },
     close,

@@ -51,6 +51,59 @@ afterEach(async () => {
 })
 
 describe('QSign provider lifecycle', () => {
+  it.each([401, 403])('releases only its rejected first session before another client starts (%s)', async status => {
+    const state = fixture(endpoint => endpoint === '/healthz' ? health : new Response('private-body', { status }))
+    await state.init()
+    await expect(state.provider.attachConnection(stamp, identity)).rejects.toMatchObject({ code: 'AUTH_REJECTED', details: { endpoint: '/channel/session', httpStatus: status } })
+    expect(state.provider.status()).toMatchObject({ phase: 'error', recoveryRequired: false, diagnostics: { leaseHeld: false, lockPresent: false, recoveryRecordPresent: false } })
+    expect(readdirSync(state.root)).toEqual([])
+    const next = fixture(undefined, state.root)
+    await next.init()
+    await next.provider.attachConnection(stamp, identity)
+    // Closing the rejected client must not remove the new client's records.
+    await state.provider.close()
+    expect(readdirSync(state.root)).toHaveLength(2)
+    await next.provider.close()
+    expect(readdirSync(state.root)).toEqual([])
+  })
+
+  it('keeps recovery when an established session later rejects authentication', async () => {
+    let rejected = false
+    const state = fixture(endpoint => endpoint === '/healthz' ? health : rejected ? new Response('', { status: 401 }) : { ok: true, requests: [] })
+    await state.init()
+    await state.provider.attachConnection(stamp, identity)
+    rejected = true
+    await expect(state.provider.sign(request())).rejects.toMatchObject({ code: 'AUTH_REJECTED' })
+    expect(state.provider.status()).toMatchObject({ recoveryRequired: true, phase: 'recovery-required' })
+    await state.provider.close()
+    expect(readdirSync(state.root)).toEqual([expect.stringMatching(/\.recovery\.json$/)])
+  })
+
+  it('does not release a resumed session rejected by the signer', async () => {
+    let rejected = false
+    const state = fixture(endpoint => endpoint === '/healthz' ? health : rejected ? new Response('', { status: 403 }) : { ok: true, requests: [] })
+    await state.init()
+    await state.provider.attachConnection(stamp, identity)
+    state.provider.detachConnection(stamp)
+    rejected = true
+    await expect(state.provider.attachConnection({ connectionEpoch: 2, identityEpoch: 2 }, identity)).rejects.toMatchObject({ code: 'AUTH_REJECTED' })
+    await state.provider.close()
+    expect(readdirSync(state.root)).toEqual([expect.stringMatching(/\.recovery\.json$/)])
+  })
+
+  it('exposes read-only local checks without paths, identities, API keys or extra HTTP calls', async () => {
+    const state = fixture()
+    await state.init()
+    await state.provider.attachConnection(stamp, identity)
+    const before = readdirSync(state.root).map(p => readFileSync(path.join(state.root, p), 'utf8'))
+    const calls = state.calls.length
+    const status = state.provider.status()
+    expect(status.diagnostics).toMatchObject({ apiKeyConfigured: true, deviceKnown: true, leaseHeld: true, lockPresent: true, recoveryRecordPresent: true, directoryPresent: true })
+    for (const secret of [config.baseUrl, config.apiKey, state.root, identity.machineId]) expect(JSON.stringify(status)).not.toContain(secret)
+    expect(state.calls).toHaveLength(calls)
+    expect(readdirSync(state.root).map(p => readFileSync(path.join(state.root, p), 'utf8'))).toEqual(before)
+  })
+
   it('is inert until init and never uses an official token or Native addon', async () => {
     const { provider, fetcher, init, root } = fixture()
     expect(fetcher).not.toHaveBeenCalled()
@@ -144,7 +197,7 @@ describe('QSign provider lifecycle', () => {
     expect(readFileSync(path.join(root, files[0]), 'utf8')).not.toContain('fixture-secret')
     const next = fixture(undefined, root)
     await next.init()
-    await expect(next.provider.attachConnection({ connectionEpoch: 2, identityEpoch: 2 }, identity)).rejects.toMatchObject({ code: 'REMOTE_STATE_UNCERTAIN' })
+    await expect(next.provider.attachConnection({ connectionEpoch: 2, identityEpoch: 2 }, identity)).rejects.toMatchObject({ code: 'RECOVERY_RECORD_PRESENT' })
     expect(next.calls.some(call => call.endpoint === '/channel/session')).toBe(false)
     expect(calls.some(call => call.endpoint === '/channel/close')).toBe(false)
   })
@@ -460,7 +513,7 @@ describe('QSign provider lifecycle', () => {
     expect(readdirSync(state.root)).toEqual([expect.stringMatching(/\.recovery\.json$/)])
     const next = fixture(undefined, state.root)
     await next.init()
-    await expect(next.provider.attachConnection(stamp, identity)).rejects.toMatchObject({ code: 'REMOTE_STATE_UNCERTAIN' })
+    await expect(next.provider.attachConnection(stamp, identity)).rejects.toMatchObject({ code: 'RECOVERY_RECORD_PRESENT' })
   })
 
   it('bounds shutdown even when the signer never replies, keeping the marker', async () => {
@@ -488,7 +541,7 @@ describe('QSign provider lifecycle', () => {
     const other = createQSignProvider({ ...config, apiKey: 'another-key' }, { stateDirectory: first.root, fetch: first.fetcher })
     providers.push(other)
     await other.init({ signal: new AbortController().signal, sendChannel: first.sendChannel, reportError: () => {} })
-    await expect(other.attachConnection(stamp, identity)).rejects.toMatchObject({ code: 'REMOTE_STATE_UNCERTAIN' })
+    await expect(other.attachConnection(stamp, identity)).rejects.toMatchObject({ code: 'DEVICE_IN_USE' })
     expect(first.calls.filter(call => call.endpoint === '/channel/session')).toHaveLength(1)
     expect(first.provider.status().phase).toBe('prelogin')
   })

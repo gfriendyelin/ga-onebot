@@ -105,6 +105,33 @@ beforeEach(() => { state.sockets.length = 0; vi.mocked(getProtocol).mockReturnVa
 afterEach(async () => { for (const client of clients.splice(0)) { client.disconnect(); await client.closeSigning() } vi.restoreAllMocks() })
 
 describe('QSign with the real DirectProtocolClient', () => {
+  it('waits for the failed client to close and coalesces concurrent login retries', async () => {
+    const { client } = fixture()
+    vi.spyOn(selection, 'getSigningSelection').mockReturnValue(sign)
+    const load = vi.spyOn(storage, 'loadSession').mockReturnValue(null)
+    const status = vi.spyOn(client, 'getSigningStatus').mockReturnValue({ provider: 'qsign', phase: 'error', channelPending: 0, recoveryRequired: false, restartRequired: false })
+    const gate = Promise.withResolvers<void>()
+    const close = vi.spyOn(client, 'closeSigning').mockImplementation(() => gate.promise)
+    const connected = new WeakSet<DirectProtocolClient>()
+    vi.spyOn(DirectProtocolClient.prototype, 'isConnected', 'get').mockImplementation(function (this: DirectProtocolClient) { return connected.has(this) })
+    const connect = vi.spyOn(DirectProtocolClient.prototype, 'connect').mockImplementation(async function (this: DirectProtocolClient) { connected.add(this) })
+    const protocol = new DirectQQProtocol(new Context())
+    protocol['directClient'] = client
+    protocol['bindDirectClientEvents'](client)
+    const first = protocol['initDirectClient']()
+    const second = protocol['initDirectClient']()
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(connect).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(client.listenerCount('push')).toBe(0)
+    gate.resolve()
+    await Promise.all([first, second])
+    expect(protocol['directClient']).not.toBe(client)
+    expect(connect).toHaveBeenCalledOnce()
+    status.mockRestore(); close.mockRestore()
+    await protocol['stop']()
+  })
+
   it('logs in without Native or official token, drains reentrant channels on one socket and registers before business', async () => {
     const { client, socket, calls } = fixture((endpoint, body) => {
       if (endpoint === '/healthz') return health

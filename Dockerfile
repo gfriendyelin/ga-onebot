@@ -12,6 +12,7 @@ RUN --network=none node /tmp/native-check.mjs
 COPY plugin/src/ ./src/
 COPY plugin/test/ ./test/
 RUN --network=none test -f test/unit/qqProtocol/qsignCleanup.test.ts \
+    && test -f test/unit/qqProtocol/qsignDiagnostics.test.ts \
     && test -f test/unit/qqProtocol/nativeCompatibility.test.ts \
     && npm run check && npm test -- --silent && npm run build
 RUN mkdir -p /plugin/native/production \
@@ -29,12 +30,12 @@ RUN curl -fSL --retry 3 https://github.com/LuckyLilliaDev/LuckyLilliaBot/release
 FROM node:24-bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/gfriendyelin/ga-onebot" \
       org.opencontainers.image.title="GA OneBot" \
-      org.opencontainers.image.version="b5.3"
+      org.opencontainers.image.version="b5.4"
 ENV LLBOT_CONTAINER=1 LLBOT_DATA_DIR=/app/llbot/data LLBOT_WEBUI_HOST=0.0.0.0 LLBOT_WEBUI_PORT=3080 TZ=Asia/Shanghai
 WORKDIR /app/llbot
 COPY --from=llbot /release/ ./
 COPY --from=plugin /plugin/ /opt/ga-onebot/plugin/
-COPY docker/init.mjs docker/permissions.mjs docker/entrypoint.sh /opt/ga-onebot/
+COPY docker/init.mjs docker/permissions.mjs docker/qsign-check.mjs docker/entrypoint.sh /opt/ga-onebot/
 ARG REVISION=local
 RUN test -x /usr/bin/setpriv \
     && install -d -o node -g node -m 0700 /app/llbot/data \

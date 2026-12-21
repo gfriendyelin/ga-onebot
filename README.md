@@ -2,7 +2,7 @@
 
 [集成与交接文档](docs/qsign-integration/README.md) · [上游同步与冲突处理](docs/qsign-integration/UPSTREAM_SYNC.md) · [测试记录](docs/qsign-integration/TEST_REPORT.md)
 
-为 LLBot 9.0.13 构建带 B5.3 QSign 适配的 NTQQ 协议插件镜像。使用 Direct 模式、Linux 3.2.36-55173 协议和外部 QSign 服务。目标平台为 `linux/amd64`。
+为 LLBot 9.0.13 构建带 B5.4 QSign 适配的 NTQQ 协议插件镜像。使用 Direct 模式、Linux 3.2.36-55173 协议和外部 QSign 服务。目标平台为 `linux/amd64`。
 
 插件源码保留了 Native 后端，未配置签名方式时默认选择 Native。**这个 Docker 镜像专用于 QSign**，首次启动会显式写入 QSign 配置，签名服务不可用时不会自动切换到 Native。
 
@@ -15,7 +15,7 @@
 **运行前，把 `替换为你的HTTP令牌` 和 `替换为你的WS令牌` 换成自己的长随机字符串。** 推荐两者分别设置，已有客户端可沿用原令牌。令牌直接写在命令里，可能保留在终端历史中，分享命令或截图前请先打码。
 
 ```sh
-docker pull ghcr.io/gfriendyelin/ga-onebot:b5.3
+docker pull ghcr.io/gfriendyelin/ga-onebot:b5.4
 
 docker run -d \
   --name ga-onebot \
@@ -34,7 +34,7 @@ docker run -d \
   -e ONEBOT_WS_PORT=3001 \
   -e ONEBOT_WS_TOKEN='替换为你的WS令牌' \
   -e QSIGN_BASE_URL=http://你的qsign地址:端口 \
-  ghcr.io/gfriendyelin/ga-onebot:b5.3 \
+  ghcr.io/gfriendyelin/ga-onebot:b5.4 \
   --plugin @luckylillia-dev/plugin-onebot11
 
 docker logs --tail 100 -f ga-onebot
@@ -80,6 +80,14 @@ docker logs --tail 100 -f ga-onebot
 地址只填 HTTP(S) 根地址，勿追加 `/sign` 或 `/healthz`。在上述网络模式下，容器里的 `127.0.0.1` 指向 GA OneBot 自身。请限制签名服务的可访问范围。网络参数可查阅 Docker 的 [主机别名](https://docs.docker.com/reference/cli/docker/container/run/#add-host)、[网桥网络](https://docs.docker.com/engine/network/drivers/bridge/)和[端口发布](https://docs.docker.com/engine/network/port-publishing/)说明。
 
 ### QSign 启用了 API Key
+
+在前面的 `docker run` 镜像名前加入以下参数，值与签名服务的 `DEEPSUKI_QSIGN_API_TOKEN` 完全一致，不加 `Bearer ` 前缀。
+
+```sh
+  -e QSIGN_API_KEY='替换为签名服务的API令牌' \
+```
+
+此令牌与 OneBot 的 HTTP/WS Token、WebUI 密码及签名服务的管理令牌相互独立。修改容器环境变量后用原数据挂载重建容器。只重启不会更新环境变量。
 
 把密钥单独写入宿主机当前目录下的 `qsign.key`，确保降权后的用户可读。入口不会修改外部密钥文件的权限。在上面 `docker run` 命令的镜像名**之前**插入这两行。
 
@@ -170,9 +178,41 @@ docker compose logs -f ga-onebot
 - B5.3 对短暂的本地文件占用进行有限重试。若回执结果未知，仍会保留恢复标记。复用已有数据前请核实原进程及签名会话状态，不要手动移除保护文件来绕过检查。
 - 镜像只更新自身管理的插件目录。切换签名服务请先核实原设备状态，再使用独立数据卷。升级前备份原数据卷。
 
+## B5.4 认证与设备恢复
+
+B5.4 区分认证拒绝、设备锁占用、恢复记录残留及本地文件错误。HTTP 报错显示请求路径和状态码，文件错误显示操作阶段和系统错误码。WebUI 的 QSign 状态区域提供处理建议与“本机只读检查”，展示当前生效密钥是否为空、当前进程是否持锁及当前设备的文件是否存在。
+
+首次创建签名会话收到明确的 401/403，且没有成功会话、回调或未完成请求时，会等待本进程的设备锁和恢复记录释放。再次登录会等待旧错误客户端关闭后创建新客户端。已经建立过会话、请求超时或结果不明确时继续保留恢复记录。升级不会自动删除以前留下的文件，也不会重置远端签名服务。
+
+| 错误码 | 处理方式 |
+| --- | --- |
+| `AUTH_REJECTED` | 核对 `QSIGN_API_KEY`、服务端 API Token 和代理认证。`GET /healthz` 成功不能证明业务接口认证通过。 |
+| `DEVICE_IN_USE` | 正常停止使用同一设备的旧容器、重复任务及其他主机副本，再核对记录。不能凭 PID 猜测归属。 |
+| `RECOVERY_RECORD_PRESENT` | 停机并备份数据，核实专用签名会话状态后再处理当前设备的旧记录。 |
+| `LOCAL_STATE_ERROR` | 根据 `operation`、`systemCode` 检查可写挂载、`PUID/PGID`、NAS ACL、空间和配额。 |
+| `REMOTE_STATE_UNCERTAIN` | 上一次操作结果未知，保留现场并核实专用签名会话。 |
+
+当前容器仍在运行时，可在 NAS 终端执行只读检查。`1000:1000` 改成自己的 `PUID:PGID`。检查不会发起登录或远端请求，也不会显示令牌、QQ 会话或完整设备标识。
+
+```sh
+docker exec --user 1000:1000 ga-onebot node /opt/ga-onebot/qsign-check.mjs
+```
+
+检查以数据卷中上次保存的配置为准。它不能验证密钥是否匹配、真实写权限或远端会话。运行中的实例通常同时存在 `.lock` 和 `.recovery.json`。**请在所有旧实例停止后再判断是否残留。**
+
+若旧容器无法启动，可以用已拉取的 B5.4 镜像和旧容器的数据做离线只读检查。
+
+```sh
+docker run --rm --network none --read-only --user 1000:1000 \
+  --volumes-from ga-onebot:ro --entrypoint node \
+  ghcr.io/gfriendyelin/ga-onebot:b5.4 /opt/ga-onebot/qsign-check.mjs
+```
+
+需要人工恢复时，先正常停机并备份原数据目录，再核实旧实例全部退出、对应专用签名会话已恢复，最后将**当前设备对应**的残留记录移至数据目录之外备份。保留 `machine_guid.bin`、`qq-session-*.json` 和 `plugins.json`，不要清空整个 `qsign-state`。详细步骤见[恢复手册](docs/qsign-integration/RECOVERY.md)。
+
 ## 构建
 
-[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.3`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
+[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.4`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`。包的可见性由 GitHub Packages 管理。
 
 每次通过容器检查后，工作流会先上传 `ga-onebot-linux-amd64` 离线包到本次运行的 Artifacts，保留 14 天。下载并解压后，可在文件所在目录校验和导入镜像。
 
@@ -184,7 +224,7 @@ docker load -i ga-onebot.tar.gz
 导入后可在配置好 `.env` 的 Compose 目录执行 `docker compose up -d --pull never`。本地构建可使用以下命令。
 
 ```sh
-docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.3 .
+docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.4 .
 ```
 
 ## 来源
