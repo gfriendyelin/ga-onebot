@@ -82,7 +82,7 @@ describe('QSign channel scheduler', () => {
     send.mockRejectedValueOnce(new Error('sensitive QQ error'))
     complete.mockImplementationOnce(async () => [event(2)])
     instance.enqueue([event(1)])
-    await expect(instance.drain(Date.now() + 10000)).rejects.toMatchObject({ code: 'CHANNEL_FAILED', message: 'QSign channel exchange failed' })
+    await expect(instance.drain(Date.now() + 10000)).rejects.toMatchObject({ code: 'CHANNEL_FAILED', message: expect.stringContaining('QSign channel exchange failed'), details: { operation: 'SEND_FAILED' } })
     expect(send).toHaveBeenCalledTimes(1)
     expect(complete).toHaveBeenCalledTimes(1)
     expect(fail).toHaveBeenCalledTimes(1)

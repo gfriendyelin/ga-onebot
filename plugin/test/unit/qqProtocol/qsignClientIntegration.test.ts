@@ -108,6 +108,31 @@ beforeEach(() => { state.sockets.length = 0; vi.mocked(getProtocol).mockReturnVa
 afterEach(async () => { for (const client of clients.splice(0)) { client.disconnect(); await client.closeSigning() } vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('QSign with the real DirectProtocolClient', () => {
+  it('keeps the restored session object while an initial channel response is delayed', async () => {
+    const gate = Promise.withResolvers<void>()
+    const f = fixture(endpoint => endpoint === '/healthz' ? health : endpoint === '/sign' ? signed() : endpoint === '/channel/session' ? { ok: true, requests: [{ id: 21, cmd: establishCommand, data: 'aa' }] } : empty)
+    vi.spyOn(selection, 'getSigningSelection').mockReturnValue(sign)
+    vi.spyOn(storage, 'loadSession').mockReturnValue({ uin: '10001', uid: 'u_fixture', guid: f.client.getGuid().toString('hex'), savedAt: 1 })
+    const restored = vi.spyOn(storage, 'persistedToSessionInfo').mockImplementation(() => session())
+    vi.spyOn(f.client, 'startSsoReport').mockImplementation(() => {})
+    f.socket.respond = (packet: Buffer) => {
+      const r = unpack(packet)
+      const reply = () => f.socket.emit('packet', response(r.seq, r.cmd, r.cmd.endsWith('SsoInfoSync') ? bytesField(7, bytesField(2, Buffer.from('register success'))) : Buffer.from('channel-response')))
+      if (r.cmd === establishCommand) void gate.promise.then(reply)
+      else queueMicrotask(reply)
+    }
+    const protocol = new DirectQQProtocol(new Context())
+    protocol['directClient'] = f.client; protocol['runtimeUinOverride'] = '10001'
+    protocol['bindDirectClientEvents'](f.client)
+    try {
+      const init = protocol['initDirectClient']()
+      await vi.waitFor(() => expect(f.socket.packets.some((p: Buffer) => unpack(p).cmd === establishCommand)).toBe(true))
+      gate.resolve(); await init
+      expect(protocol.selfInfo.online).toBe(true)
+      expect(restored).toHaveBeenCalledOnce()
+      expect(f.client.getSession()).toBe(restored.mock.results[0].value)
+    } finally { gate.resolve(); await protocol['stop']() }
+  })
   it.each(['remembered', 'sole-session'])('restores the managed account without a startup UIN (%s)', async mode => {
     const f = fixture()
     const managed = { ...sign, qsign: { ...sign.qsign, requestTimeoutMs: 1000, autoRecover: true } }

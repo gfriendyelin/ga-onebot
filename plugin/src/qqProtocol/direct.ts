@@ -1072,13 +1072,14 @@ export class DirectQQProtocol extends QQProtocolBase {
     if (persisted) {
       // uin 授权由服务端按配额判, 本地不预检
       this.logger.info('Found saved session for UIN %s (file: %s), attempting restore...', persisted.uin, getSessionFilePathForUin(persisted.uin, ...this.sessionProfileArgs()))
-      if (this.qsignSelected) this.directClient.setSession(persistedToSessionInfo(persisted, QSIGN_SESSION_PROFILE))
+      const qsignSession = this.qsignSelected ? persistedToSessionInfo(persisted, QSIGN_SESSION_PROFILE) : undefined
+      if (qsignSession) this.directClient.setSession(qsignSession)
       if (!this.directClient.isConnected) await this.directClient.connect()
       if (this.initToken !== myToken) return
       await this.directClient.acquirePreLoginToken()
       if (this.initToken !== myToken) return
       // macOS 用存档凭证刷新票据, d2 过期也能续; 不行就直接恢复
-      let session = persistedToSessionInfo(persisted, ...this.sessionProfileArgs())
+      let session = qsignSession ?? persistedToSessionInfo(persisted, ...this.sessionProfileArgs())
       const isMobile = isMobileFamily(getActiveProfile().family)
       const refreshed = !isMobile && !this.qsignSelected ? await this.directClient.macosEasyLogin(persisted).catch(() => null) : null
       if (this.initToken !== myToken) return
@@ -1092,7 +1093,7 @@ export class DirectQQProtocol extends QQProtocolBase {
         await this.clearLogin()
         if (this.initToken !== myToken) return
       }
-      this.directClient.setSession(session)
+      if (!this.qsignSelected || this.directClient.getSession() !== session) this.directClient.setSession(session)
 
       let onlineOk = false
       try {

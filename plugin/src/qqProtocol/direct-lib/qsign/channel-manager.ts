@@ -69,10 +69,11 @@ export function createChannelManager(options: {
     const event = record.event!
     let response: Buffer | null = null
     let failed = false
+    let failureCode = 'INVALID_RESPONSE'
     const deadline = Math.min(record.deadline, barrierDeadline)
     try {
       const known = keyCommands.has(event.command) || event.command === reportCommand
-      if (!known) failed = true
+      if (!known) { failed = true; failureCode = 'UNSUPPORTED_COMMAND' }
       // Only unsent pre-login work can be cancelled. In-flight sends keep their real result.
       else if (!(settling && !authenticated)) {
         try {
@@ -82,7 +83,12 @@ export function createChannelManager(options: {
             stamp: options.stamp, deadlineAt: deadline, signal,
           }), deadline, [controller.signal], now)
           if (!Buffer.isBuffer(response) || response.length > limits.bodyBytes) { response = null; failed = true }
-        } catch { failed = true; response = null }
+        } catch (error) {
+          failed = true; response = null
+          const ssoCode = error instanceof Error ? error.message.match(/retCode=(-?\d{1,10})/)?.[1] : undefined
+          failureCode = error instanceof SigningError ? error.code : ssoCode ? `SSO_${ssoCode}` :
+            error instanceof Error && error.message === 'QSign channel requires QQ session credentials' ? 'MISSING_SESSION' : 'SEND_FAILED'
+        }
       }
       guard()
       const completionDeadline = failed ? Math.min(now() + limits.channelTimeoutMs, barrierDeadline) : deadline
@@ -90,7 +96,7 @@ export function createChannelManager(options: {
       guard()
       record.state = 'done'
       record.event = undefined
-      if (failed) throw new SigningError('CHANNEL_FAILED', 'QSign channel exchange failed', 'operator-recovery')
+      if (failed) throw new SigningError('CHANNEL_FAILED', `QSign channel exchange failed (${known ? event.command : 'unknown-command'}/${failureCode})`, 'operator-recovery', { operation: failureCode })
       enqueue(next)
     } catch (error) {
       if (!stopped) fail(error instanceof SigningError ? error : new SigningError('CHANNEL_FAILED', 'QSign channel exchange failed', 'operator-recovery'))
