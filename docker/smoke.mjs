@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 
@@ -68,6 +68,10 @@ try {
   assert.equal(matches.length, 1)
   assert.equal(matches[0].config.sign.provider, 'qsign')
   assert.ok(!matches[0].config.autoLoginUin)
+  assert.equal(matches[0].config.sign.qsign.autoRecover, true)
+  const deviceState = join(data, 'plugin-data/@luckylillia-dev+plugin-nt-protocol/qsign-state')
+  assert.ok(readdirSync(deviceState).some(name => /^[a-f0-9]{64}\.managed\.json$/.test(name)),
+    'The real LLBot instance worker must verify the ancestor lock and register its device')
   const before = readFileSync(file, 'utf8')
   const diagnostic = spawnSync(process.execPath, ['/opt/ga-onebot/qsign-check.mjs'], {
     encoding: 'utf8', uid, gid, timeout: 5000,

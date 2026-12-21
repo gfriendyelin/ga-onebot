@@ -7,6 +7,7 @@ if [ "${GA_LOCKED_CHILD-}" != 1 ]; then
 fi
 
 NODE_OPTIONS='' NODE_PATH='' /usr/local/bin/node --no-addons /opt/ga-onebot/check-lock.mjs
+export GA_INSTANCE_LOCK_OWNER_PID=$$
 
 uid=$(id -u)
 gid=$(id -g)

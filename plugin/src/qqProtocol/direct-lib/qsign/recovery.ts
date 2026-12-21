@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { QSignConfig } from './config'
 import { createQSignHttpClient } from './http-client'
@@ -8,9 +8,26 @@ import { SigningError, type SigningRecovery } from '../signing/types'
 export function hasInstanceGuard(): boolean {
   try {
     if (process.platform !== 'linux' || process.env.GA_INSTANCE_LOCK_FD !== '3' || !process.env.LLBOT_DATA_DIR) return false
-    const fd = fstatSync(3), file = lstatSync(path.join(process.env.LLBOT_DATA_DIR, '.ga-instance.lock'))
-    return fd.isFile() && fd.nlink === 1 && fd.dev === file.dev && fd.ino === file.ino && !file.isSymbolicLink() &&
-      /\bFLOCK\s+ADVISORY\s+WRITE\b/.test(readFileSync('/proc/self/fdinfo/3', 'utf8'))
+    const file = lstatSync(path.join(process.env.LLBOT_DATA_DIR, '.ga-instance.lock'))
+    if (!file.isFile() || file.nlink !== 1 || file.isSymbolicLink()) return false
+    const held = (owner: string) => {
+      const fd = owner === 'self' ? fstatSync(3) : statSync(`/proc/${owner}/fd/3`)
+      return fd.isFile() && fd.nlink === 1 && fd.dev === file.dev && fd.ino === file.ino &&
+        /\bFLOCK\s+ADVISORY\s+WRITE\b/.test(readFileSync(`/proc/${owner}/fdinfo/3`, 'utf8'))
+    }
+    try { if (held('self')) return true } catch {}
+    // LLBot starts instance workers with an IPC descriptor in fd 3. Verify
+    // the launcher's still-running ancestor instead of trusting an env flag.
+    const owner = process.env.GA_INSTANCE_LOCK_OWNER_PID ?? ''
+    if (!/^[1-9][0-9]{0,9}$/.test(owner)) return false
+    let cursor = process.pid
+    for (let depth = 0; cursor > 0 && depth < 64; depth++) {
+      if (String(cursor) === owner) return held(owner)
+      const parent = readFileSync(`/proc/${cursor}/status`, 'utf8').match(/^PPid:\s+(\d+)$/m)
+      if (!parent || Number(parent[1]) === cursor) return false
+      cursor = Number(parent[1])
+    }
+    return false
   } catch { return false }
 }
 
