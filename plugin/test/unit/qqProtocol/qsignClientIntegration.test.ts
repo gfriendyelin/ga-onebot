@@ -108,6 +108,26 @@ beforeEach(() => { state.sockets.length = 0; vi.mocked(getProtocol).mockReturnVa
 afterEach(async () => { for (const client of clients.splice(0)) { client.disconnect(); await client.closeSigning() } vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('QSign with the real DirectProtocolClient', () => {
+  it.each(['remembered', 'sole-session'])('restores the managed account without a startup UIN (%s)', async mode => {
+    const f = fixture()
+    const managed = { ...sign, qsign: { ...sign.qsign, requestTimeoutMs: 1000, autoRecover: true } }
+    vi.spyOn(selection, 'getSigningSelection').mockReturnValue(managed)
+    const manager = new QSignRecovery(managed.qsign, { directory: path.join(getHostDataDir(), 'qsign-state'), installationFile: path.join(getHostDataDir(), 'account-instance.json'), guard: () => true })
+    manager.select(f.client.getGuid().toString('hex')); manager.adopt()
+    if (mode === 'remembered') manager.rememberAccount('10001')
+    vi.spyOn(storage, 'listAvailableSessions').mockReturnValue([{ uin: '10001', uid: 'u_fixture', nick: 'fixture', savedAt: 1, protocol: 'linux', sessionProfile: 'qsign-linux-55173' }])
+    const load = vi.spyOn(storage, 'loadSession').mockImplementation(uin => uin === '10001' ? { uin, uid: 'u_fixture', nick: 'fixture', guid: f.client.getGuid().toString('hex'), savedAt: 1 } : null)
+    vi.spyOn(storage, 'persistedToSessionInfo').mockImplementation(() => session())
+    vi.spyOn(f.client, 'startSsoReport').mockImplementation(() => {})
+    const protocol = new DirectQQProtocol(new Context())
+    protocol['directClient'] = f.client; protocol['qsignRecovery'] = manager
+    protocol['bindDirectClientEvents'](f.client)
+    try {
+      await protocol['initDirectClient']()
+      expect(load).toHaveBeenCalledWith('10001', 'qsign-linux-55173')
+      expect(protocol.selfInfo.online).toBe(true)
+    } finally { await protocol['stop']() }
+  })
   it('replaces a failed managed client and reconstructs the current device without reporting unverified success', async () => {
     const f = fixture(endpoint => endpoint === '/healthz' ? health : endpoint === '/sign' ? { value: { sign: 'xx' }, channel_requests: [] } : empty)
     await f.client.connect()

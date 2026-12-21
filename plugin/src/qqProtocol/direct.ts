@@ -93,6 +93,7 @@ export class DirectQQProtocol extends QQProtocolBase {
 
   private verifyRecoveryOnline(client: DirectProtocolClient) {
     this.recoveryReconnectAttempt = 0
+    if (this.qsignRecovery?.status().managed && this.selfInfo.online && client.getSigningStatus()?.phase === 'online') this.qsignRecovery.rememberAccount(String(this.selfInfo.uin))
     if (!this.qsignRecovery || !this.qsignRecovery.status().managed || !['initializing', 'awaiting-login', 'verifying'].includes(this.qsignRecovery.status().stage)) return
     this.qsignRecovery.verifying()
     void client.sendHeartbeat().then(() => {
@@ -776,6 +777,8 @@ export class DirectQQProtocol extends QQProtocolBase {
 
   public async logout(): Promise<void> {
     this.manualLogout = true
+    try { this.qsignRecovery?.rememberAccount() }
+    catch { this.logger.warn('[QSign] 无法保存退出状态，请检查数据卷权限和空间') }
     this.qrPollToken++
     this.initToken++
     this.passwordLoginToken++
@@ -980,7 +983,23 @@ export class DirectQQProtocol extends QQProtocolBase {
     if (!this.qsignSelected) await updateAuthToken(authToken).catch((e) => this.logger.warn('[Sign] updateAuthToken failed:', (e as Error).message))
     if (this.initToken !== myToken) return
 
-    const specifiedUin = this.runtimeUinOverride || this.loginOptions.autoLoginUin || undefined
+    let specifiedUin = this.runtimeUinOverride || this.loginOptions.autoLoginUin || undefined
+    if (this.signingSelection.provider === 'qsign') {
+      this.qsignRecovery ??= new QSignRecovery(this.signingSelection.qsign, {
+        directory: path.join(getHostDataDir(), 'qsign-state'),
+        installationFile: path.join(process.env.LLBOT_DATA_DIR || path.resolve('data'), '.ga-managed-instance.json'),
+      })
+      this.qsignRecovery.selectStoredDevice()
+      if (!specifiedUin && this.qsignRecovery.canResumeAccount()) {
+        specifiedUin = this.qsignRecovery.selectedAccount()
+        if (!specifiedUin) {
+          const candidates = listAvailableSessions(QSIGN_SESSION_PROFILE)
+            .map(item => loadSession(item.uin, QSIGN_SESSION_PROFILE))
+            .filter(item => item && this.qsignRecovery!.matchesDevice(item.guid))
+          if (candidates.length === 1) specifiedUin = candidates[0]!.uin
+        }
+      }
+    }
     if (specifiedUin) {
       this.logger.info('Specified login uin: %s, will try %s', specifiedUin, getSessionFilePathForUin(specifiedUin, ...this.sessionProfileArgs()))
     } else {

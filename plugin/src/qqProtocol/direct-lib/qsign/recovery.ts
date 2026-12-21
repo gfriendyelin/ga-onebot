@@ -127,6 +127,28 @@ export class QSignRecovery {
       ...(tx ? { startedAt: tx.startedAt, updatedAt: tx.updatedAt, lastError: tx.lastError } : {}) }
   }
   status(): SigningRecovery { return { ...this.view } }
+  selectStoredDevice() {
+    if (!this.config.autoRecover || !this.guard()) return
+    const file = path.join(path.dirname(this.options.directory), 'machine_guid.bin')
+    const st = lstatSync(file, { throwIfNoEntry: false })
+    if (st?.isFile() && !st.isSymbolicLink() && st.size === 16) this.select(readFileSync(file).toString('hex'))
+  }
+  canResumeAccount() {
+    if (!this.view.managed || !this.guard() || !this.device) return false
+    const raw = this.read(this.file('.managed.json'))
+    return !!raw && parse(raw).resumeAllowed !== false
+  }
+  matchesDevice(guid: string) { return this.canResumeAccount() && guid === this.device }
+  selectedAccount(): string | undefined {
+    if (!this.canResumeAccount()) return undefined
+    const account = parse(this.read(this.file('.managed.json'))!).lastUin
+    return typeof account === 'string' && /^[1-9][0-9]{0,9}$/.test(account) && Number(account) <= 0xffffffff ? account : undefined
+  }
+  rememberAccount(uin?: string) {
+    if (!this.view.managed || !this.guard() || !this.device) return
+    if (uin !== undefined && (!/^[1-9][0-9]{0,9}$/.test(uin) || Number(uin) > 0xffffffff)) throw error('Invalid recovery account')
+    this.durable(this.file('.managed.json'), { schemaVersion: 1, instanceId: this.installation(), resumeAllowed: uin !== undefined, ...(uin ? { lastUin: uin } : {}) })
+  }
   closingClient() { if (this.view.managed && this.guard()) this.view = { ...this.view, stage: 'closing-client' } }
   registerFresh() {
     if (!this.device || !this.config.autoRecover || !this.guard() || !this.installation()) return

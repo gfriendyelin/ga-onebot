@@ -41,6 +41,17 @@ afterEach(() => {
 })
 
 describe('managed QSign recovery', () => {
+  it('remembers the selected account per device and honours explicit logout across restarts', () => {
+    const f = fixture(); f.m.adopt(); f.m.rememberAccount('10001')
+    const next = f.manager(); next.select(device)
+    expect(next.selectedAccount()).toBe('10001')
+    expect(next.matchesDevice(device)).toBe(true)
+    expect(next.matchesDevice('55'.repeat(16))).toBe(false)
+    next.rememberAccount()
+    const loggedOut = f.manager(); loggedOut.select(device)
+    expect(loggedOut.canResumeAccount()).toBe(false)
+    expect(loggedOut.selectedAccount()).toBeUndefined()
+  })
   it('retains the original record when the transaction cannot be made durable', async () => {
     const f = fixture(); await f.dirty(); f.m.adopt()
     faults.sync.mockImplementation(() => { throw Object.assign(new Error('private-storage-path'), { code: 'ENOSPC' }) })
