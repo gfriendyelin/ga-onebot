@@ -8,9 +8,15 @@
 | --- | --- |
 | `node node_modules/typescript/bin/tsc --noEmit` | 通过 |
 | `node node_modules/vitest/vitest.mjs run --silent` | 87 个测试文件、826 项通过 |
-| `node --test test/*.test.mjs` | 53 项通过 |
+| `node --test test/*.test.mjs` | 55 项通过，包含 2 项 Docker 构建上下文回归 |
 | `node scripts/build.mjs` | 通过，插件、公共 API、WebUI 与 Native 资源校验完成 |
 | `node scripts/copy-profile-declarations.mjs .` 与严格消费检查 | 通过，5 个共享声明已复制，`b56-consumer` 与迁移消费用例通过 |
+| `node scripts/native-check.mjs` | 通过，Windows x64 官方模块加载、ping 与接口检查完成，未调用账号初始化或真实签名 |
+| `actionlint` | 3 份 GitHub Actions 工作流检查通过 |
+
+本轮完整补测发现 `.dockerignore` 漏放行 `docker/qsign-check.mjs`、`docker/locked-run.mjs` 和 `docker/check-lock.mjs`，导致 Dockerfile 的本地 `COPY` 缺少源文件。已补齐三个例外，并新增读取实际 Dockerfile 与 `.dockerignore` 的回归检查，验证全部本地复制源及三个关键工具。维护测试由 53 项增至 55 项。插件覆盖层的 100 个源码与测试文件已逐一比对，独立构建目录与候选保持一致。
+
+插件构建首次受 Windows 沙箱父目录读取权限限制，放开该构建进程的读取限制后，同一源码构建与严格声明消费检查通过。没有为此修改构建脚本。
 
 启动与迁移回归覆盖暂存配置完整比对、安装登记中断、损坏 GUID、旧 schema 迁移、迁移日志摘要、协议指纹与 runtime 交叉校验。恢复回归覆盖外部归属、终态历史、显式退出、快照冲突、关闭确认后的断网、第三次尝试本地收尾和二次设备选择。WebUI 回归覆盖文件选择乱序、预设切换、状态失败锁定和保存时保留其他面板更新。
 

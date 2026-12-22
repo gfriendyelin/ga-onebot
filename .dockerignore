@@ -15,4 +15,7 @@
 !docker/init.mjs
 !docker/permissions.mjs
 !docker/profile-modules.mjs
+!docker/qsign-check.mjs
+!docker/locked-run.mjs
+!docker/check-lock.mjs
 !docker/entrypoint.sh

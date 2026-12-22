@@ -10,7 +10,7 @@
 - 共享规则位于 `plugin/src/qqProtocol/direct-lib/qsign/profile-document.js`、`profile-identity.js`、`profile-adapters.js` 与 `profile-node.js`，插件与 Docker 工具直接共用，镜像内位于 `/opt/ga-onebot/profile/`。
 - [逐文件清单](MODIFIED_FILES.md) 包括源码与测试文件。默认 Native 的选择在 `signing/selection.ts`，镜像在 `docker/init.mjs` 初始化 QSign。
 - 关键路径为 `apply → DirectQQProtocol → DirectProtocolClient → QSignClientBinding → createQSignProvider`。通道经 `sendQSignChannel` 复用 QQ 连接，`acquireDeviceSession` 管理设备所有权。详见 [架构](ARCHITECTURE.md)。
-- B5.6 候选本地验证：插件 87 个测试文件共 826 项通过，仓库维护测试 53 项通过，类型检查、插件/WebUI 构建与产物声明消费检查通过。独立审查提出的 R01–R09 和后续恢复、启动、WebUI 回归已修正，见[验证记录](TEST_REPORT.md)。容器镜像构建与真实账号联调未在本机执行。
+- B5.6 候选本地验证：插件 87 个测试文件共 826 项通过，仓库维护测试 55 项通过，类型检查、插件/WebUI 构建与产物声明消费检查通过。本轮补齐 Docker 构建上下文漏掉的三个启动工具，并新增本地 `COPY` 源检查。独立审查提出的 R01–R09 和后续恢复、启动、WebUI 回归已修正，见[验证记录](TEST_REPORT.md)。容器镜像构建与真实账号联调未在本机执行。
 - NAS 挂载需是专用读写目录。镜像入口先用 root 运行 permissions.mjs，再用 setpriv 切换到 PUID:PGID（默认 1000:1000）。配置初始化、插件和 LLBot 均在降权后运行。不要将容器配置中的 root 等同于 LLBot 实际身份。排查 EACCES 时先核对挂载、启动日志、ACL 和密钥文件可读性。
 - 上游 1.3.0 需要 LLBot SDK 1.3 与新的计时器接口，和当前 LLBot 9.0.13 的 SDK 1.2 不兼容。本候选锁定兼容的 `a6dba059c5ccadd49d435ff68a02ada3c63c135e`，合入消息事件、Store、Harness 工具及插件注册等不冲突更新。SDK 迁移和计时器接口变更留在上游同步报告中，未强行带入镜像。
 - 前次 Windows 长测目录仍有保护文件。不得拿它当空白目录做容器测试。B5.3 对短暂占用的修复已复现验证，但不能证明之前残留的唯一原因。

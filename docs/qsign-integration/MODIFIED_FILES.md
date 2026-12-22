@@ -37,6 +37,7 @@
 | `docker/init.mjs`、`docker/profile-modules.mjs` | `QSIGN_PROFILE`/`QSIGN_PROFILE_FILE` 互斥与优先级、按值写入 profile、旧状态阻断、受管来源标记、修复 API Key/autoRecover 未变时提前返回的问题 |
 | `docker/qsign-check.mjs` | 使用同一解析规则输出配置来源、runtime、适配器、指纹、命名空间、元数据 schema 与版本绑定、迁移记录；保持只读且不泄露密钥 |
 | `Dockerfile`、`compose.yaml`、`.gitignore`、`.dockerignore` | 复制共享模块到镜像、更新 b5.6 标签、暴露两个版本入口、白名单纳入 `.js`/`.json` |
+| `.dockerignore`、`test/docker-context.test.mjs` | 补齐诊断与进程锁工具的允许规则，逐一验证 Dockerfile 本地 `COPY` 源，避免缺文件导致镜像构建失败 |
 | `plugin/test/unit/qqProtocol/qsignProfile.test.ts` | 解析、指纹、适配器、缓存与帧参数独立 |
 | `plugin/test/unit/qqProtocol/qsignProfileSession.test.ts` | 默认与动态命名空间、元数据与关联数据隔离 |
 | `plugin/test/unit/qqProtocol/qsignProfileMigration.test.ts` | B5.5 迁移、closing、未知变化、干净切换、账号记忆与物理键 |
