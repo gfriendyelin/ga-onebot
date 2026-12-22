@@ -1,0 +1,149 @@
+name: LLBot stable release check
+
+on:
+  schedule:
+    - cron: '47 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: llbot-stable-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'gfriendyelin/ga-onebot' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      changed: ${{ steps.release.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the latest stable LLBot release and verify its asset
+        id: release
+        run: node scripts/check-llbot-release.mjs --write-lock
+      - name: Run repository tests for the locked candidate
+        if: steps.release.outputs.changed == 'true'
+        run: node --test test/*.test.mjs
+      - name: Validate Compose for the locked candidate
+        if: steps.release.outputs.changed == 'true'
+        run: QSIGN_BASE_URL=http://127.0.0.1:18080 docker compose config --quiet
+      - name: Build and smoke-test candidate image
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          docker build --pull --platform linux/amd64 --build-arg REVISION="llbot-${{ steps.release.outputs.tag }}" -t ga-llbot-candidate:local .
+          sh docker/smoke.sh ga-llbot-candidate:local
+      - name: Configure GitHub CLI credentials for candidate branch
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh auth setup-git
+      - name: Create a draft candidate PR
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LLBOT_TAG: ${{ steps.release.outputs.tag }}
+        run: node scripts/publish-llbot-candidate.mjs
+
+  notify:
+    needs: release
+    if: always() && needs.release.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check mail configuration
+        id: config
+        env:
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+        run: |
+          if [ -n "$ALERT_SMTP_HOST" ] && [ -n "$ALERT_SMTP_USERNAME" ] && [ -n "$ALERT_SMTP_PASSWORD" ] && [ -n "$ALERT_MAIL_FROM" ] && [ -n "$ALERT_MAIL_TO" ]; then
+            echo configured=true >> "$GITHUB_OUTPUT"
+          else
+            echo configured=false >> "$GITHUB_OUTPUT"
+            echo 'SMTP Secrets 未完整配置，LLBot 失败邮件将跳过。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build notification key
+        if: steps.config.outputs.configured == 'true'
+        id: key
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          target="$TAG"
+          [ -n "$target" ] || target="run-$GITHUB_RUN_ID"
+          echo "key=llbot-alert-$target-$GITHUB_SHA-${{ needs.release.result }}" >> "$GITHUB_OUTPUT"
+      - name: Check duplicate notification
+        if: steps.config.outputs.configured == 'true'
+        id: alert-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .llbot-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Send LLBot failure email
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true'
+        id: mail
+        continue-on-error: true
+        env:
+          ALERT_SYSTEM: LLBot 稳定版构建
+          ALERT_LANE: release-workflow-failure
+          ALERT_INSPECT_RESULT: ${{ needs.release.result }}
+          ALERT_VERIFY_RESULT: skipped
+          ALERT_PROPOSE_RESULT: skipped
+          ALERT_MERGE_RESULT: skipped
+          ALERT_UPSTREAM_HEAD: ${{ needs.release.outputs.tag }}
+          ALERT_PR: ''
+          ALERT_TARGET_URL: https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/${{ needs.release.outputs.tag }}
+          ALERT_TARGET_LABEL: LLBot Release
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_PORT: ${{ secrets.ALERT_SMTP_PORT }}
+          ALERT_SMTP_SECURE: ${{ secrets.ALERT_SMTP_SECURE }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+        run: node scripts/send-alert-email.mjs
+      - name: Remember successful notification
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        run: mkdir -p .llbot-alert-cache && printf '%s\n' '${{ steps.key.outputs.key }}' > .llbot-alert-cache/marker
+      - name: Save notification key
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        id: save-cache
+        continue-on-error: true
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .llbot-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Report notification result
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          CACHE_HIT: ${{ steps.alert-cache.outputs.cache-hit }}
+          MAIL_OUTCOME: ${{ steps.mail.outcome }}
+          CACHE_SAVE_OUTCOME: ${{ steps.save-cache.outcome }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then
+            echo 'LLBot 异常邮件：相同检查结果已发送过，本次已抑制重复通知。' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$MAIL_OUTCOME" = success ]; then
+            echo 'LLBot 异常邮件：已发送。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::LLBot 异常邮件发送失败，请检查 SMTP Secrets 和邮件步骤日志。'
+            echo 'LLBot 异常邮件：发送失败或未完成，请检查 SMTP Secrets 和邮件步骤日志。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$CACHE_SAVE_OUTCOME" = failure ]; then
+            echo '::warning::通知去重缓存保存失败，后续运行可能再次发送邮件。'
+          fi

@@ -40,8 +40,14 @@ RUN mkdir -p /plugin/native/production \
 
 FROM node:24-bookworm AS llbot
 WORKDIR /release
-RUN curl -fSL --retry 3 https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.13/LuckyLillia.zip -o /tmp/llbot.zip \
-    && echo 'c14452288b0bd8b4ab6a887f103a7c17401bf0619945eead0ec71493fc6365b4  /tmp/llbot.zip' | sha256sum -c - \
+COPY llbot.lock /tmp/llbot.lock
+COPY scripts/llbot-lock-env.mjs /tmp/llbot-lock-env.mjs
+RUN set -eu \
+    && set -- $(node /tmp/llbot-lock-env.mjs /tmp/llbot.lock) \
+    && tag="$1" && asset="$2" && sha="$3" \
+    && repository=LuckyLilliaDev/LuckyLilliaBot \
+    && curl -fSL --retry 3 "https://github.com/$repository/releases/download/$tag/$asset" -o /tmp/llbot.zip \
+    && echo "$sha  /tmp/llbot.zip" | sha256sum -c - \
     && unzip -q /tmp/llbot.zip && test -f llbot.js
 
 FROM node:24-bookworm-slim

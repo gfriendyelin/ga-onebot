@@ -47,3 +47,11 @@ node --test test/*.test.mjs
 2. 对每个重叠文件检查三方差异，更新适配层、版本锁、测试和文档，在修复 PR 中列明处理理由。复查完整范围，测试通过且人工审核后合并。关闭对应报告草稿。
 3. 如果测试、PR 或发布失败，在运行摘要和失败步骤查看详情。上游代码问题记录最小复现交给维护者，不向两个上游写入。不要提交账号或原始请求日志。
 4. 回滚先暂停同步，停止容器，保留当前卷备份。使用上一个已验证的 `sha-<完整提交号>` 镜像或离线包及其兼容的卷快照。代码回滚以 PR 撤销整次升级，版本锁和覆盖一同回退。保留被拒绝 PR，避免同一目标再次自动合入。
+
+## LLBot 稳定版检查
+
+`.github/workflows/llbot-release.yml` 每天查询 LuckyLilliaBot 的最新正式 Release，排除草稿和预发布版本，下载 `LuckyLillia.zip` 并计算 SHA-256。版本、资源名和摘要写入 `llbot.lock`，Dockerfile 只从锁文件构建，避免 `latest` 漂移。发现新版本时先使用更新后的锁文件运行仓库测试、Compose 校验、Docker 构建和容器烟测。全部通过后才创建仅更新锁文件的草稿 PR，预检结果保留在创建 PR 的 Actions 运行中。审核合并后由主分支 Docker 工作流发布镜像，并添加 `llbot-v<版本号>` 标签。稳定版检查不会修改 LLBot 上游仓库。
+
+## 异常邮件
+
+NTQQ 检查的冲突、人工审核分类、兼容性失败和候选 PR 创建失败会进入通知作业。Docker 发布失败和 LLBot 候选工作流失败也会尝试通知。配置 `ALERT_SMTP_HOST`、`ALERT_SMTP_USERNAME`、`ALERT_SMTP_PASSWORD`、`ALERT_MAIL_FROM` 和 `ALERT_MAIL_TO` 后发送邮件。发件人及收件人只填邮箱地址，多个收件人可用逗号或分号分隔。SMTP 用户名和密码不能含空白、引号、井号、反斜杠或控制字符。可选 `ALERT_SMTP_PORT`（默认 465）和 `ALERT_SMTP_SECURE`（默认 true）。将 secure 设为 false 时使用 SMTP 587 并强制 STARTTLS，仍要求 TLS。通知缓存尽量抑制重复邮件，但缓存可能被 GitHub 清理，不能保证严格去重。未配置 Secrets 时跳过发送并在运行摘要说明。

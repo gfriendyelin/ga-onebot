@@ -36,9 +36,11 @@ jobs:
         run: sh docker/smoke.sh "$IMAGE:sha-$GITHUB_SHA"
       - name: Save the tested single-platform image
         run: |
+          llbot_tag=$(node scripts/llbot-lock-env.mjs llbot.lock | cut -d' ' -f1)
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:b5.6"
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:latest"
-          docker save --platform linux/amd64 "$IMAGE:b5.6" "$IMAGE:sha-$GITHUB_SHA" | gzip -1 > ga-onebot.tar.gz
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:llbot-$llbot_tag"
+          docker save --platform linux/amd64 "$IMAGE:b5.6" "$IMAGE:latest" "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:llbot-$llbot_tag" | gzip -1 > ga-onebot.tar.gz
           gzip -t ga-onebot.tar.gz
           sha256sum ga-onebot.tar.gz > SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
@@ -58,8 +60,101 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          for tag in "sha-$GITHUB_SHA" b5.6 latest; do
+          llbot_tag=$(node scripts/llbot-lock-env.mjs llbot.lock | cut -d' ' -f1)
+          for tag in "sha-$GITHUB_SHA" b5.6 latest "llbot-$llbot_tag"; do
             docker push --platform linux/amd64 "$IMAGE:$tag"
             docker manifest inspect "$IMAGE:$tag" > /dev/null
           done
           echo "Verified image \`$IMAGE:sha-$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+  notify:
+    needs: image
+    if: always() && needs.image.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check mail configuration
+        id: config
+        env:
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+        run: |
+          if [ -n "$ALERT_SMTP_HOST" ] && [ -n "$ALERT_SMTP_USERNAME" ] && [ -n "$ALERT_SMTP_PASSWORD" ] && [ -n "$ALERT_MAIL_FROM" ] && [ -n "$ALERT_MAIL_TO" ]; then
+            echo configured=true >> "$GITHUB_OUTPUT"
+          else
+            echo configured=false >> "$GITHUB_OUTPUT"
+            echo 'SMTP Secrets 未完整配置，Docker 失败邮件将跳过。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build notification key
+        if: steps.config.outputs.configured == 'true'
+        id: key
+        run: echo "key=docker-alert-$GITHUB_SHA-failure" >> "$GITHUB_OUTPUT"
+      - name: Check duplicate notification
+        if: steps.config.outputs.configured == 'true'
+        id: alert-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .docker-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Send Docker failure email
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true'
+        id: mail
+        continue-on-error: true
+        env:
+          ALERT_SYSTEM: Docker 镜像构建
+          ALERT_LANE: docker-workflow-failure
+          ALERT_INSPECT_RESULT: ${{ needs.image.result }}
+          ALERT_VERIFY_RESULT: skipped
+          ALERT_PROPOSE_RESULT: skipped
+          ALERT_MERGE_RESULT: skipped
+          ALERT_UPSTREAM_HEAD: ${{ github.sha }}
+          ALERT_PR: ''
+          ALERT_TARGET_URL: https://github.com/${{ github.repository }}/commit/${{ github.sha }}
+          ALERT_TARGET_LABEL: GA OneBot commit
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_PORT: ${{ secrets.ALERT_SMTP_PORT }}
+          ALERT_SMTP_SECURE: ${{ secrets.ALERT_SMTP_SECURE }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+        run: node scripts/send-alert-email.mjs
+      - name: Remember successful notification
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        run: mkdir -p .docker-alert-cache && printf '%s\n' '${{ steps.key.outputs.key }}' > .docker-alert-cache/marker
+      - name: Save notification key
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        id: save-cache
+        continue-on-error: true
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .docker-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Report notification result
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          CACHE_HIT: ${{ steps.alert-cache.outputs.cache-hit }}
+          MAIL_OUTCOME: ${{ steps.mail.outcome }}
+          CACHE_SAVE_OUTCOME: ${{ steps.save-cache.outcome }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then
+            echo 'Docker 异常邮件：相同检查结果已发送过，本次已抑制重复通知。' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$MAIL_OUTCOME" = success ]; then
+            echo 'Docker 异常邮件：已发送。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::Docker 异常邮件发送失败，请检查 SMTP Secrets 和邮件步骤日志。'
+            echo 'Docker 异常邮件：发送失败或未完成，请检查 SMTP Secrets 和邮件步骤日志。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$CACHE_SAVE_OUTCOME" = failure ]; then
+            echo '::warning::通知去重缓存保存失败，后续运行可能再次发送邮件。'
+          fi

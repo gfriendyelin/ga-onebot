@@ -1,9 +1,11 @@
 **
 !upstream.lock
+!llbot.lock
 !scripts/
 !scripts/native-check.mjs
 !scripts/copy-profile-declarations.mjs
 !scripts/native-types-check.mjs
+!scripts/llbot-lock-env.mjs
 !plugin/
 !plugin/src/
 !plugin/src/**/*.ts

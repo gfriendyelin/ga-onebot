@@ -2,7 +2,7 @@
 
 [集成与交接文档](docs/qsign-integration/README.md) · [上游同步与冲突处理](docs/qsign-integration/UPSTREAM_SYNC.md) · [测试记录](docs/qsign-integration/TEST_REPORT.md)
 
-为 LLBot 9.0.13 构建带 B5.6 版本配置化的 NTQQ 协议插件镜像。使用 Direct 模式、可配置的 Linux QSign 版本参数和外部 QSign 服务。目标平台为 `linux/amd64`。默认仍为 Linux 3.2.36-55173。
+为 LLBot 稳定版构建带 B5.6 版本配置化的 NTQQ 协议插件镜像。当前采用的 LLBot 版本和 ZIP 校验值锁定在 [llbot.lock](llbot.lock) 中。使用 Direct 模式、可配置的 Linux QSign 版本参数和外部 QSign 服务。目标平台为 `linux/amd64`。默认仍为 Linux 3.2.36-55173。
 
 插件源码保留了 Native 后端，未配置签名方式时默认选择 Native。**这个 Docker 镜像专用于 QSign**，首次启动会显式写入 QSign 配置，签名服务不可用时不会自动切换到 Native。
 
@@ -306,7 +306,7 @@ docker run --rm --network none --read-only --user 1000:1000 \
 
 ## 构建
 
-[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.6`、`latest` 和 `sha-<提交号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`，`b5.5` 保留为上一版本，不会被新代码覆盖。包的可见性由 GitHub Packages 管理。
+[Docker 工作流](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 在推送到 main 或手动触发时运行。先检查类型、运行插件测试并构建，再用命名卷和宿主机目录做离线启动检查，验证实际运行身份、权限迁移、QSign 健康探测、WebUI 和正常退出。通过后将 `b5.6`、`latest`、`sha-<提交号>` 和 `llbot-v<版本号>` 推送至 `ghcr.io/gfriendyelin/ga-onebot`，`b5.5` 保留为上一版本，不会被新代码覆盖。包的可见性由 GitHub Packages 管理。
 
 每次通过容器检查后，工作流会先上传 `ga-onebot-linux-amd64` 离线包到本次运行的 Artifacts，保留 14 天。下载并解压后，可在文件所在目录校验和导入镜像。
 
@@ -323,6 +323,13 @@ docker build --build-arg REVISION="$(git rev-parse HEAD)" -t ga-onebot:b5.6 .
 
 ## 来源
 
-`plugin/` 存放相对于 [NTQQ 协议插件](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol) 修改或新增的源码和测试文件。Dockerfile 按 [upstream.lock](upstream.lock) 拉取并核验完整提交，使用该版本的依赖锁文件，再覆盖对应文件。构建阶段离线加载官方 Native 模块并检查接口，最终镜像仍专用于 QSign。宿主取自 [LLBot v9.0.13](https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v9.0.13)，构建时校验发布包 SHA-256。此项目没有改动 LLBot 主程序和 DeepSuki-QSign 服务。插件改动沿用原项目的 [GPL-2.0 许可证](LICENSE)。
+`plugin/` 存放相对于 [NTQQ 协议插件](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol) 修改或新增的源码和测试文件。Dockerfile 按 [upstream.lock](upstream.lock) 拉取并核验完整提交，使用该版本的依赖锁文件，再覆盖对应文件。构建阶段离线加载官方 Native 模块并检查接口，最终镜像仍专用于 QSign。宿主取自 [LuckyLilliaBot 的正式 Release](https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases)，具体版本和 SHA-256 由 [llbot.lock](llbot.lock) 固定，构建时会重新校验发布包。此项目没有改动 LLBot 主程序和 DeepSuki-QSign 服务。插件改动沿用原项目的 [GPL-2.0 许可证](LICENSE)。
 
 [上游检查](https://github.com/gfriendyelin/ga-onebot/actions/workflows/upstream-sync.yml) 每天北京时间 10:27 运行。签名、依赖及未知变更等待审核，冲突时仅生成报告，自动合并默认关闭。查看 [同步手册](docs/qsign-integration/UPSTREAM_SYNC.md) 了解权限、暂停开关和回滚步骤。
+## LLBot 稳定版和异常邮件
+
+- [LLBot 稳定版检查](.github/workflows/llbot-release.yml) 每天检查上游最新正式 Release，排除草稿和预发布版本，并下载 `LuckyLillia.zip` 校验 SHA-256。
+- 发现新版本时，工作流先用新锁文件运行仓库测试、Compose 校验、Docker 构建和容器烟测，全部通过后才创建草稿 PR。预检结果保留在该次 Actions 运行中。审核并合并后，主分支 Docker 工作流才会发布镜像，并额外生成 `llbot-v<版本号>` 标签用于识别和回退。
+- NTQQ 同步遇到冲突、需要人工审核、兼容性失败或候选 PR 创建失败时会进入通知作业。Docker 发布和 LLBot 候选工作流失败也会尝试通知。需要在仓库 Secrets 配置 `ALERT_SMTP_HOST`、`ALERT_SMTP_USERNAME`、`ALERT_SMTP_PASSWORD`、`ALERT_MAIL_FROM` 和 `ALERT_MAIL_TO`。发件人和收件人只填邮箱地址，多个收件人用逗号或分号分隔。SMTP 用户名和密码不能含空白、引号、井号、反斜杠或控制字符，以保证 curl 的临时 netrc 安全解析。
+- `ALERT_SMTP_PORT` 可选，默认隐式 TLS 端口 465。`ALERT_SMTP_SECURE` 可选，默认 `true`。设为 `false` 时使用 587 并强制 STARTTLS，仍要求 TLS。Secrets 未配置完整时会在运行摘要记录跳过，不影响构建或同步。邮件发送失败会在摘要显示警告。
+- 邮件不包含 Token、QQ 登录凭据或会话文件。重复通知通过 Actions 缓存尽量抑制，缓存可能被 GitHub 清理，所以偶尔重复发送是可能的。
