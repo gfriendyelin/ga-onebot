@@ -9,15 +9,19 @@ RUN revision="$(cat /tmp/upstream.lock)" && echo "$revision" | grep -Ex '[0-9a-f
     && npm ci --ignore-scripts --no-audit --no-fund
 COPY scripts/native-check.mjs /tmp/native-check.mjs
 COPY scripts/copy-profile-declarations.mjs /tmp/copy-profile-declarations.mjs
+COPY scripts/native-types-check.mjs ./scripts/native-types-check.mjs
 RUN --network=none node /tmp/native-check.mjs
 COPY plugin/src/ ./src/
 COPY plugin/test/ ./test/
-# Keep worker count low so the upstream native declaration test stays within its 15s timeout on small builders.
+# The upstream native type test sets a fixed 15s timeout. Run the same compiler diagnostic check directly.
 RUN --network=none test -f test/unit/qqProtocol/qsignCleanup.test.ts \
     && test -f test/unit/qqProtocol/qsignDiagnostics.test.ts \
     && test -f test/unit/qqProtocol/qsignRecovery.test.ts \
     && test -f test/unit/qqProtocol/nativeCompatibility.test.ts \
-    && npm run check && npm test -- --silent --maxWorkers=2 && npm run build \
+    && npm run check \
+    && npm test -- --silent --maxWorkers=2 --exclude test/nativeTypes.test.ts \
+    && node scripts/native-types-check.mjs \
+    && npm run build \
     && node /tmp/copy-profile-declarations.mjs \
     && node node_modules/typescript/bin/tsc --noEmit --module ESNext --moduleResolution Bundler \
        --target ESNext --skipLibCheck false --types node \

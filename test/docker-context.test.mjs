@@ -83,6 +83,9 @@ test('the diagnostic and lock helpers are local COPY sources with explicit conte
   }
 })
 
-test('Docker limits test workers to keep upstream compile-heavy tests within their timeout', () => {
+test('Docker runs the upstream native type check outside its fixed Vitest timeout', () => {
   assert.match(dockerfile, /npm test -- --silent --maxWorkers=2/)
+  assert.ok(dockerfile.includes('--exclude test/nativeTypes.test.ts'))
+  assert.ok(dockerfile.includes('node scripts/native-types-check.mjs'))
+  assert.ok(contextRules(ignore).some(rule => rule.pattern === 'scripts/native-types-check.mjs'))
 })
