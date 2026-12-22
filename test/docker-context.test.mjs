@@ -82,3 +82,7 @@ test('the diagnostic and lock helpers are local COPY sources with explicit conte
     assert.equal(admitted(file, rules.filter(rule => rule.pattern !== file)), false, 'removing its exception must exclude ' + file)
   }
 })
+
+test('Docker limits test workers to keep upstream compile-heavy tests within their timeout', () => {
+  assert.match(dockerfile, /npm test -- --silent --maxWorkers=2/)
+})

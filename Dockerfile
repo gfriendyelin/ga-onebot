@@ -12,11 +12,12 @@ COPY scripts/copy-profile-declarations.mjs /tmp/copy-profile-declarations.mjs
 RUN --network=none node /tmp/native-check.mjs
 COPY plugin/src/ ./src/
 COPY plugin/test/ ./test/
+# Keep worker count low so the upstream native declaration test stays within its 15s timeout on small builders.
 RUN --network=none test -f test/unit/qqProtocol/qsignCleanup.test.ts \
     && test -f test/unit/qqProtocol/qsignDiagnostics.test.ts \
     && test -f test/unit/qqProtocol/qsignRecovery.test.ts \
     && test -f test/unit/qqProtocol/nativeCompatibility.test.ts \
-    && npm run check && npm test -- --silent && npm run build \
+    && npm run check && npm test -- --silent --maxWorkers=2 && npm run build \
     && node /tmp/copy-profile-declarations.mjs \
     && node node_modules/typescript/bin/tsc --noEmit --module ESNext --moduleResolution Bundler \
        --target ESNext --skipLibCheck false --types node \
