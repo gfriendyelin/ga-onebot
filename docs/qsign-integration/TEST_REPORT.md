@@ -20,7 +20,23 @@
 
 启动与迁移回归覆盖暂存配置完整比对、安装登记中断、损坏 GUID、旧 schema 迁移、迁移日志摘要、协议指纹与 runtime 交叉校验。恢复回归覆盖外部归属、终态历史、显式退出、快照冲突、关闭确认后的断网、第三次尝试本地收尾和二次设备选择。WebUI 回归覆盖文件选择乱序、预设切换、状态失败锁定和保存时保留其他面板更新。
 
-本机没有 Docker CLI，因此 Docker build、Linux smoke、真实 QSign 服务、测试号扫码和 NAS 卷迁移没有执行。此次测试没有访问生产数据，也没有修改 LLBot、DeepSuki-QSign 或 NTQQ 上游仓库。
+Windows 本机没有 Docker CLI。用户授权后，已在独立 Linux Docker 主机完成镜像构建与离线 smoke，详细结果见下节。真实 QSign 服务、测试号扫码和 NAS 历史卷迁移未测。未访问生产数据，也未修改 LLBot、DeepSuki-QSign 或 NTQQ 上游仓库。
+
+## B5.6 Linux Docker 构建与离线 smoke · 2026-12-22
+
+在用户授权的隔离 Linux amd64 Docker 主机上构建代码提交 `daa04c66ce38a0d3dc025475d3d7a4d2f126bfad`，镜像仅使用本机测试标签 `ga-onebot-b5.6-test:daa04c6`，没有发布到 GHCR 或替换正式容器。上游 NTQQ 插件按仓库锁定提交下载。
+
+| 验证 | 结果 |
+| --- | --- |
+| `npm run check` | 通过 |
+| Vitest `--maxWorkers=2 --exclude test/nativeTypes.test.ts` | 86 个文件、825 项通过 |
+| `node scripts/native-types-check.mjs` | 通过；按上游 `nativeTypes.test.ts` 相同的 TypeScript 编译选项检查 `test/types/nativeInternal.ts` |
+| `npm run build`、共享声明复制及严格消费检查 | 通过；生成 5 份共享声明，两个 TypeScript 消费用例通过 |
+| `sh docker/smoke.sh ga-onebot-b5.6-test:daa04c6` | 全部通过；锁互斥与 SIGKILL 释放、命名卷复用、绑定目录和嵌套挂载权限、UID/GID 切换、状态文件保留以及拒绝无效身份/只读挂载/系统目录/不匹配用户均通过 |
+
+上游 `test/nativeTypes.test.ts` 将单项测试时限固定为 15 秒。在该主机上，Vitest 于 15 秒报超时，同步类型编译约 33 秒后才结束。没有改动上游测试源码。Docker 构建跳过该 Vitest 文件，并用独立 Node 脚本运行同一 TypeScript 程序和零诊断断言。
+
+Smoke 使用离线本地 QSign 模拟端点，端点返回 503，确认服务能记录签名不可用状态并继续验证 WebUI、进程身份、数据目录及关闭行为。此项不代表连接真实 QSign 或 QQ 登录成功。检查前后正式 `ga-onebot` 容器状态和镜像未变，临时容器与命名卷已清理。
 
 ## B5.6 版本配置化 · 2026-12-21
 
