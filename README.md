@@ -15,7 +15,7 @@
 **运行前，把 `替换为你的HTTP令牌` 和 `替换为你的WS令牌` 换成自己的长随机字符串。** 推荐两者分别设置，已有客户端可沿用原令牌。令牌直接写在命令里，可能保留在终端历史中，分享命令或截图前请先打码。
 
 ```sh
-docker pull ghcr.io/gfriendyelin/ga-onebot:b5.5
+docker pull ghcr.io/gfriendyelin/ga-onebot:b5.6
 
 docker run -d \
   --name ga-onebot \
@@ -34,7 +34,7 @@ docker run -d \
   -e ONEBOT_WS_PORT=3001 \
   -e ONEBOT_WS_TOKEN='替换为你的WS令牌' \
   -e QSIGN_BASE_URL=http://你的qsign地址:端口 \
-  ghcr.io/gfriendyelin/ga-onebot:b5.5 \
+  ghcr.io/gfriendyelin/ga-onebot:b5.6 \
   --plugin @luckylillia-dev/plugin-onebot11
 
 docker logs --tail 100 -f ga-onebot
@@ -173,6 +173,19 @@ B5.6 允许通过严格校验的 JSON 提供 QQ 三段版本号、构建号、�
   }
 }
 ```
+
+### 使用自定义 QQ 版本
+
+1. 先确认你使用的 QSign 版本明确支持目标 QQ 运行时，再从对应的发布说明取得准确参数。不要猜版本号、构建号或应用编号。
+2. 复制上面的 JSON 示例为 `qsign-profile.json`，按目标版本修改 `id` 和 `qq` 中的版本、构建号、应用编号、客户端版本及 QUA。数字字段保持数字格式，`adapter` 和 `adapterVersion` 沿用当前支持值。
+3. 在 `docker run` 的镜像名之前加入下面两行。它会把文件只读挂载进容器。确保宿主机文件对容器的 `PUID:PGID` 可读。
+
+```sh
+  --mount "type=bind,src=$PWD/qsign-profile.json,dst=/run/ga-onebot/profile.json,readonly" \
+  -e QSIGN_PROFILE_FILE=/run/ga-onebot/profile.json \
+```
+
+使用 JSON 时不要再设置 `QSIGN_PROFILE`。两种入口同时设置会拒绝启动。替换 JSON 后要重建容器才会重新读取。新版本使用独立登录会话，可能需要重新扫码。配置通过校验只说明格式和参数有效，不能证明 QQ 登录或 QSign 兼容。
 
 - 文件必须是 UTF-8、标准 JSON、最多 65536 字节，按值加载；修改或替换文件后需要重建容器才会生效。单纯 `docker restart` 不会改变容器环境变量。
 - 普通应用用户必须能读取该文件。不要修改外部文件的属主或权限，也不要把它当成密钥文件。版本 JSON 不能携带 API Key、Token、凭据或设备 GUID。
