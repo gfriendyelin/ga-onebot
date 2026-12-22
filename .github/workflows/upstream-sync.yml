@@ -123,3 +123,108 @@ jobs:
           PR: ${{ needs.propose.outputs.pr }}
           EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
         run: node scripts/publish-candidate.mjs merge
+
+  notify:
+    needs: [inspect, verify, propose, merge]
+    if: >-
+      always() &&
+      (needs.inspect.result == 'failure' || needs.verify.result == 'failure' ||
+       needs.propose.result == 'failure' || needs.merge.result == 'failure' ||
+       needs.inspect.outputs.lane == 'review' ||
+       needs.inspect.outputs.lane == 'conflict')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Detect mail configuration
+        id: config
+        env:
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+        run: |
+          if [ -n "$ALERT_SMTP_HOST" ] && [ -n "$ALERT_SMTP_USERNAME" ] && [ -n "$ALERT_SMTP_PASSWORD" ] && [ -n "$ALERT_MAIL_FROM" ] && [ -n "$ALERT_MAIL_TO" ]; then
+            echo configured=true >> "$GITHUB_OUTPUT"
+          else
+            echo configured=false >> "$GITHUB_OUTPUT"
+            echo 'SMTP Secrets 未完整配置，异常邮件将跳过。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build a stable notification key
+        if: steps.config.outputs.configured == 'true'
+        id: key
+        env:
+          UPSTREAM_HEAD: ${{ needs.inspect.outputs.head }}
+          LANE: ${{ needs.inspect.outputs.lane }}
+          PATCH_DIGEST: ${{ needs.inspect.outputs.digest }}
+          INSPECT_RESULT: ${{ needs.inspect.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          PROPOSE_RESULT: ${{ needs.propose.result }}
+          MERGE_RESULT: ${{ needs.merge.result }}
+        run: |
+          fingerprint=$(printf '%s\n' "$UPSTREAM_HEAD" "$LANE" "$PATCH_DIGEST" "$GITHUB_SHA" "$INSPECT_RESULT" "$VERIFY_RESULT" "$PROPOSE_RESULT" "$MERGE_RESULT" | sha256sum | cut -c1-24)
+          echo "key=ntqq-alert-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Suppress duplicate alerts for the same upstream result
+        if: steps.config.outputs.configured == 'true'
+        id: alert-cache
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .ntqq-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Send NTQQ alert email
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true'
+        id: mail
+        continue-on-error: true
+        env:
+          ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          ALERT_SMTP_PORT: ${{ secrets.ALERT_SMTP_PORT }}
+          ALERT_SMTP_SECURE: ${{ secrets.ALERT_SMTP_SECURE }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_MAIL_FROM: ${{ secrets.ALERT_MAIL_FROM }}
+          ALERT_MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+          ALERT_SYSTEM: NTQQ 上游同步
+          ALERT_LANE: ${{ needs.inspect.outputs.lane }}
+          ALERT_INSPECT_RESULT: ${{ needs.inspect.result }}
+          ALERT_VERIFY_RESULT: ${{ needs.verify.result }}
+          ALERT_PROPOSE_RESULT: ${{ needs.propose.result }}
+          ALERT_MERGE_RESULT: ${{ needs.merge.result }}
+          ALERT_UPSTREAM_HEAD: ${{ needs.inspect.outputs.head }}
+          ALERT_PR: ${{ needs.propose.outputs.pr }}
+        run: node scripts/send-alert-email.mjs
+      - name: Remember a successful alert
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        run: mkdir -p .ntqq-alert-cache && printf '%s\n' '${{ steps.key.outputs.key }}' > .ntqq-alert-cache/marker
+      - name: Save the notification key
+        if: steps.config.outputs.configured == 'true' && steps.alert-cache.outputs.cache-hit != 'true' && steps.mail.outcome == 'success'
+        id: save-cache
+        continue-on-error: true
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .ntqq-alert-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Report notification result
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          CACHE_HIT: ${{ steps.alert-cache.outputs.cache-hit }}
+          MAIL_OUTCOME: ${{ steps.mail.outcome }}
+          CACHE_SAVE_OUTCOME: ${{ steps.save-cache.outcome }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then
+            echo 'NTQQ 异常邮件：相同检查结果已发送过，本次已抑制重复通知。' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$MAIL_OUTCOME" = success ]; then
+            echo 'NTQQ 异常邮件：已发送。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::NTQQ 异常邮件发送失败，请检查 SMTP Secrets 和邮件步骤日志。'
+            echo 'NTQQ 异常邮件：发送失败或未完成，请检查 SMTP Secrets 和邮件步骤日志。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$CACHE_SAVE_OUTCOME" = failure ]; then
+            echo '::warning::通知去重缓存保存失败，后续运行可能再次发送邮件。'
+          fi
