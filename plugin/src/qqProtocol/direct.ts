@@ -49,11 +49,11 @@ import { AuthTokenWatcher } from './direct-lib/authTokenWatcher'
 import { QQProtocolBase, type PasswordLoginState, type QuickLoginAccounts } from './base'
 import { getSigningSelection, setSelectedSigningStatus } from './direct-lib/signing/selection'
 import { SigningError } from './direct-lib/signing/types'
-import { QSIGN_SESSION_PROFILE } from './direct-lib/profiles/qsign-linux'
-import type { SessionProfile } from './direct-lib/profiles'
+import type { QSignSessionScope } from './direct-lib/session'
 import path from 'node:path'
 import { getHostDataDir } from '../support/globalVars'
 import { QSignRecovery } from './direct-lib/qsign/recovery'
+import { normalizeQSignConfig, type QSignConfig } from './direct-lib/qsign/config'
 
 // Outlives the protocol plugin: native sign binds its relay to the first client and cannot rebind, so switching
 // the plugin off only disconnects it and switching it back on picks the same one up
@@ -63,7 +63,22 @@ let sharedClient: DirectProtocolClient | null = null
 export class DirectQQProtocol extends QQProtocolBase {
   private readonly signingSelection = getSigningSelection()
   private get qsignSelected() { return this.signingSelection.provider === 'qsign' }
-  private sessionProfileArgs(): [] | [SessionProfile] { return this.qsignSelected ? [QSIGN_SESSION_PROFILE] : [] }
+  /** 生效 QSign 配置；调用方直接提供未规范化的旧结构时按同一套规则补齐默认快照。 */
+  private qsignConfig(): QSignConfig {
+    const selection = this.signingSelection
+    if (selection.provider !== 'qsign') throw new SigningError('STALE_CONTEXT', 'QSign 未启用', 'new-attempt')
+    return selection.qsign.profile ? selection.qsign : normalizeQSignConfig(selection.qsign)
+  }
+  /** 当前进程生效快照中的会话命名空间与 runtime。 */
+  private sessionScope(): QSignSessionScope {
+    const profile = this.qsignConfig().profile
+    return {
+      sessionProfile: profile.sessionNamespace as QSignSessionScope['sessionProfile'],
+      profileFingerprint: profile.profileFingerprint,
+      runtime: profile.runtime,
+    }
+  }
+  private sessionProfileArgs(): [] | [QSignSessionScope] { return this.qsignSelected ? [this.sessionScope()] : [] }
   private profileArgs(): [] | [ReturnType<typeof getActiveProfile>] { return this.qsignSelected ? [getActiveProfile('qsign')] : [] }
   private directClient: DirectProtocolClient | null = null
   private directInitInFlight: boolean = false
@@ -985,7 +1000,7 @@ export class DirectQQProtocol extends QQProtocolBase {
 
     let specifiedUin = this.runtimeUinOverride || this.loginOptions.autoLoginUin || undefined
     if (this.signingSelection.provider === 'qsign') {
-      this.qsignRecovery ??= new QSignRecovery(this.signingSelection.qsign, {
+      this.qsignRecovery ??= new QSignRecovery(this.qsignConfig(), {
         directory: path.join(getHostDataDir(), 'qsign-state'),
         installationFile: path.join(process.env.LLBOT_DATA_DIR || path.resolve('data'), '.ga-managed-instance.json'),
       })
@@ -993,8 +1008,9 @@ export class DirectQQProtocol extends QQProtocolBase {
       if (!specifiedUin && this.qsignRecovery.canResumeAccount()) {
         specifiedUin = this.qsignRecovery.selectedAccount()
         if (!specifiedUin) {
-          const candidates = listAvailableSessions(QSIGN_SESSION_PROFILE)
-            .map(item => loadSession(item.uin, QSIGN_SESSION_PROFILE))
+          const scope = this.sessionScope()
+          const candidates = listAvailableSessions(scope)
+            .map(item => loadSession(item.uin, scope))
             .filter(item => item && this.qsignRecovery!.matchesDevice(item.guid))
           if (candidates.length === 1) specifiedUin = candidates[0]!.uin
         }
@@ -1043,7 +1059,7 @@ export class DirectQQProtocol extends QQProtocolBase {
       if (this.signingSelection.provider === 'qsign') {
         const signingClient = this.directClient
         createdSigningClient = true
-        this.qsignRecovery ??= new QSignRecovery(this.signingSelection.qsign, {
+        this.qsignRecovery ??= new QSignRecovery(this.qsignConfig(), {
           directory: path.join(getHostDataDir(), 'qsign-state'),
           installationFile: path.join(process.env.LLBOT_DATA_DIR || path.resolve('data'), '.ga-managed-instance.json'),
         })
@@ -1072,7 +1088,7 @@ export class DirectQQProtocol extends QQProtocolBase {
     if (persisted) {
       // uin 授权由服务端按配额判, 本地不预检
       this.logger.info('Found saved session for UIN %s (file: %s), attempting restore...', persisted.uin, getSessionFilePathForUin(persisted.uin, ...this.sessionProfileArgs()))
-      const qsignSession = this.qsignSelected ? persistedToSessionInfo(persisted, QSIGN_SESSION_PROFILE) : undefined
+      const qsignSession = this.qsignSelected ? persistedToSessionInfo(persisted, this.sessionScope()) : undefined
       if (qsignSession) this.directClient.setSession(qsignSession)
       if (!this.directClient.isConnected) await this.directClient.connect()
       if (this.initToken !== myToken) return

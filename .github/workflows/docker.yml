@@ -36,9 +36,9 @@ jobs:
         run: sh docker/smoke.sh "$IMAGE:sha-$GITHUB_SHA"
       - name: Save the tested single-platform image
         run: |
-          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:b5.5"
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:b5.6"
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:latest"
-          docker save --platform linux/amd64 "$IMAGE:b5.5" "$IMAGE:sha-$GITHUB_SHA" | gzip -1 > ga-onebot.tar.gz
+          docker save --platform linux/amd64 "$IMAGE:b5.6" "$IMAGE:sha-$GITHUB_SHA" | gzip -1 > ga-onebot.tar.gz
           gzip -t ga-onebot.tar.gz
           sha256sum ga-onebot.tar.gz > SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
@@ -58,7 +58,7 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          for tag in "sha-$GITHUB_SHA" b5.5 latest; do
+          for tag in "sha-$GITHUB_SHA" b5.6 latest; do
             docker push --platform linux/amd64 "$IMAGE:$tag"
             docker manifest inspect "$IMAGE:$tag" > /dev/null
           done

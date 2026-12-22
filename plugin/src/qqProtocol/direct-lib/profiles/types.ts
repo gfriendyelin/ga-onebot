@@ -1,7 +1,10 @@
 // 每端一份协议 profile, 字段值溯源见 LuckyLillia.Sign/docs/Linux/appinfo-cross-platform.md
 
+import type { QSignSessionNamespace } from '../qsign/profile-identity'
+
 export type ProtocolName = 'linux' | 'windows' | 'macos' | 'watch' | 'ipad' | 'iphone' | 'harmonypad' | 'harmony'
-export type SessionProfile = ProtocolName | 'qsign-linux-55173'
+/** 默认预设沿用 B5.5 的旧命名空间，其他协议内容使用按完整指纹构造的动态命名空间。 */
+export type SessionProfile = ProtocolName | QSignSessionNamespace
 
 // nt: Linux/Windows/macOS 共用 trans_emp 二维码登录 + NT SSO head + secp192k1。
 // watch: Android-NT 变体 (P-256 wtlogin + watch reserve + 21 TLV + qimei36)。

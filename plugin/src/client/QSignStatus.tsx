@@ -26,8 +26,18 @@ export default function QSignStatus({ status, onRecover, onRefresh }: { status: 
     finally { setBusy(false) }
   }
   return <div className="mb-4 rounded-xl border border-theme-divider p-3 text-sm text-theme-secondary" role="status">
-    <p>{status.provider === 'qsign' ? 'QSign · Linux 55173' : 'Native'}：{phases[status.phase] || status.phase}</p>
+    <p>{status.provider === 'qsign' ? `QSign · ${status.profile ? status.profile.runtime : '已选择'}` : 'Native'}：{phases[status.phase] || status.phase}</p>
+    {status.profile && <div className="mt-1 space-y-0.5 text-xs">
+      <p>版本配置 {status.profile.id} · 适配器 {status.profile.adapter} v{status.profile.adapterVersion}
+        {status.profile.builtin ? ' · 内置预设' : ' · 自定义配置（未实测）'}</p>
+      <p>协议配置指纹 {status.profile.profileFingerprintShort}… · 会话命名空间 {status.profile.sessionNamespace}</p>
+      <p>远端版本 未报告：签名服务没有可证明 QQ 运行时版本的接口，不据此声称版本匹配。</p>
+    </div>}
     {status.restartRequired && <p className="mt-1 text-amber-600">签名配置已保存，重启LLBot进程后生效。当前继续使用原配置。</p>}
+    {status.recovery?.profileMismatch && <p className="mt-1 text-red-500">
+      当前设备仍绑定旧版本 {status.recovery.profileMismatch.oldRuntime || '（未记录）'}
+      {status.recovery.profileMismatch.stage ? `（恢复阶段 ${status.recovery.profileMismatch.stage}）` : ''}，请先切回旧配置完成收尾后再使用 {status.recovery.profileMismatch.newRuntime}。
+    </p>}
     {status.lastError && <p className="mt-1 text-red-500">{status.lastError.message}</p>}
     {status.recovery && <div className="mt-2 space-y-1">
       <p>{recoveryStages[status.recovery.stage] || status.recovery.stage} · 恢复尝试 {status.recovery.attempt}/3</p>

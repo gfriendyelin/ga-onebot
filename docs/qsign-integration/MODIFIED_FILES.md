@@ -1,6 +1,49 @@
 # 逐文件改动清单
 
-比较对象为 NTQQ 协议插件 1.1.9（067d1655）。路径相对 [plugin/](../../plugin)。修改上游源码 21 个，新增源码 16 个、测试 16 个。所有覆盖文件都须复核，包括 UI 和测试。下表的测试名对应末尾的测试文件，表示最相关的回归入口。WebUI 样式和真实账号结果需另验。
+基线为 NTQQ 协议插件 1.2.0 的兼容提交 `a6dba059c5ccadd49d435ff68a02ada3c63c135e`，路径相对 [plugin/](../../plugin)。本候选同时保留 B5.6 的 QSign 覆盖，并合入消息事件、Store、Harness 工具等不冲突上游更新。SDK 1.3 迁移和新的计时器接口没有合入。所有覆盖文件都须复核，包括 UI 和测试。下表的测试名对应末尾的测试文件，表示最相关的回归入口。WebUI 样式和真实账号结果需另验。
+
+## B5.6 版本配置化新增与修改
+
+共享规则以纯 ESM（`.js` + `.d.ts`）实现，插件构建与 Docker 工具共用同一份源码，镜像内复制到 `/opt/ga-onebot/profile/`，不产生第二份校验实现。
+
+| 文件 | 类型 | 行为与原因 |
+| --- | --- | --- |
+| `src/qqProtocol/direct-lib/qsign/profile-document.js` / `.d.ts` | 新增 | 严格字段校验、内置预设、runtime 派生、指纹数组与可展示错误；纯模块，不导入 Node API |
+| `src/qqProtocol/direct-lib/qsign/profile-identity.js` / `.d.ts` | 新增 | 默认指纹、旧命名空间映射、动态 `qsign-p1-<指纹>`、会话文件后缀 |
+| `src/qqProtocol/direct-lib/qsign/profile-adapters.js` / `.d.ts` | 新增 | 适配器注册、能力声明、只读 ResolvedQSignProfile 与界面摘要 |
+| `src/qqProtocol/direct-lib/qsign/profile-node.js` / `.d.ts` | 新增 | 文件读取（大小、类型、符号链接）、SHA-256 指纹、内置预设解析 |
+| `src/qqProtocol/direct-lib/qsign/package.json` | 新增 | 仅声明该目录为 ESM，供仓库根目录的 Node 测试直接导入共享模块 |
+| `src/qqProtocol/direct-lib/qsign/profile-migration.ts` | 新增 | 旧归属/事务 schema 判定与迁移、干净切换检查 |
+| `src/qqProtocol/direct-lib/qsign/config.ts` | 修改 | 配置必须解析出只读 profile；runtime 由内容派生；旧 runtime 映射默认预设；拒绝冲突与未知适配器 |
+| `src/qqProtocol/direct-lib/qsign/recovery.ts` | 修改 | schema 2 归属与事务、按 profile 的账号记忆、迁移日志与备份、切换阻止、历史文档快照 |
+| `src/qqProtocol/direct-lib/profiles/qsign-linux.ts` | 修改 | 拆出协议模板，由已校验文档构造 ProtocolProfile；默认值逐字段等价 |
+| `src/qqProtocol/direct-lib/profiles/index.ts` | 修改 | QSign profile 按完整指纹构造与缓存，能力查询使用同一快照 |
+| `src/qqProtocol/direct-lib/profiles/types.ts` | 修改 | `SessionProfile` 接受默认与动态 QSign 命名空间 |
+| `src/qqProtocol/direct-lib/session.ts` | 修改 | 命名空间文件路径、指纹/runtime 元数据、v1/v2 关联数据、跨命名空间拒绝 |
+| `src/qqProtocol/direct-lib/online.ts` | 修改 | 心跳与注册改为按适配器能力判断，不再依赖固定 55173 字符串 |
+| `src/qqProtocol/direct-lib/supportedProtocols.ts` | 修改 | QSign 能力与 QUA 来自生效快照 |
+| `src/qqProtocol/direct-lib/signing/types.ts` | 修改 | runtime 放开为派生字符串，状态与恢复视图增加 profile 摘要、未报告版本和切换冲突 |
+| `src/qqProtocol/direct-lib/signing/selection.ts` | 修改 | 状态附带当前 profile 与 `remoteVersion: 'unreported'`；错误文案去除固定版本 |
+| `src/qqProtocol/direct.ts` | 修改 | 会话与恢复使用生效快照的 scope；账号选择限定当前命名空间 |
+| `src/settings.ts`、`src/support/types.ts` | 修改 | 新增 `sign.qsign.profile` 结构，保留 runtime 兼容字段 |
+| `src/loginInfoRoutes.ts` | 修改 | 新增 `/sign/profile` 与受认证的 `/sign/profile/preview`；不保存、不登录、不触发恢复；正确解析规范化后的已保存快照 |
+| `src/settings.ts` | 修改 | 导出 Schema 的 `~standard.validate` 接入完整跨字段校验，写盘前拒绝无效配置；`runtime` 隐藏并取消默认值 |
+| `src/client/SigningSettings.tsx`、`src/client/signingDraft.ts`、`src/client/QSignStatus.tsx` | 修改/新增 | 预设选择、文件导入、预览、保存、来源/待重启/未实测/远端未报告展示；受管时仅锁定版本字段，连接与恢复设置仍可保存，Native 可切换到 QSign |
+| `src/qqProtocol/direct-lib/qsign/recovery.ts` | 修改 | schema 2 归属与事务、迁移日志/备份、切换阻止、历史文档快照；无锁/非本实例不写状态，迁移前确认归属，等价快照按协议指纹比较，归属写入统一校验 |
+| `scripts/copy-profile-declarations.mjs` | 新增 | 构建后把共享纯 ESM 模块的 `.d.ts` 复制进 `lib/declarations`，供下游 TypeScript 消费 |
+
+| 容器、测试与文档 | 行为 |
+| --- | --- |
+| `docker/init.mjs`、`docker/profile-modules.mjs` | `QSIGN_PROFILE`/`QSIGN_PROFILE_FILE` 互斥与优先级、按值写入 profile、旧状态阻断、受管来源标记、修复 API Key/autoRecover 未变时提前返回的问题 |
+| `docker/qsign-check.mjs` | 使用同一解析规则输出配置来源、runtime、适配器、指纹、命名空间、元数据 schema 与版本绑定、迁移记录；保持只读且不泄露密钥 |
+| `Dockerfile`、`compose.yaml`、`.gitignore`、`.dockerignore` | 复制共享模块到镜像、更新 b5.6 标签、暴露两个版本入口、白名单纳入 `.js`/`.json` |
+| `plugin/test/unit/qqProtocol/qsignProfile.test.ts` | 解析、指纹、适配器、缓存与帧参数独立 |
+| `plugin/test/unit/qqProtocol/qsignProfileSession.test.ts` | 默认与动态命名空间、元数据与关联数据隔离 |
+| `plugin/test/unit/qqProtocol/qsignProfileMigration.test.ts` | B5.5 迁移、closing、未知变化、干净切换、账号记忆与物理键 |
+| `plugin/test/routes/qsignRoutes.test.ts` | profile 状态、预览、跨站与非法输入、内置 id 冲突、已保存规范化选择展示 |
+| `plugin/test/client/signingDraft.test.ts` | 受管字段隐藏、Native 切 QSign、runtime 派生与受管连接设置保存 |
+| `test/profile-config.test.mjs`、`test/auto-recover.test.mjs` | Docker 入口互斥/优先级/标记/脏状态与只读检查；初始化改为异步 |
+| `docs/qsign-integration/PROFILE_FORMAT.md` 等 | 格式、指纹、身份、迁移、回退与验证边界 |
 
 ## 插件启动、配置与页面
 

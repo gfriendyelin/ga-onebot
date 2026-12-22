@@ -27,5 +27,7 @@
 !/plugin/**/
 !/plugin/**/*.ts
 !/plugin/**/*.tsx
+!/plugin/**/*.js
+!/plugin/**/*.json
 **/node_modules/
 **/data/

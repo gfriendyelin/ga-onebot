@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { authTokenUtil } from '../../support/authToken'
 import { getCdn, getSignApiBaseUrl, isDevMode, type ProtocolId } from '../../support/utils/environment'
 import { PROFILES } from './profiles'
-import { isQSignSelected } from './signing/selection'
+import { getSigningSelection, isQSignSelected } from './signing/selection'
+import { normalizeQSignConfig } from './qsign/config'
 
 export const ALL_PROTOCOL_IDS: readonly ProtocolId[] = [
   'linux',
@@ -102,7 +103,11 @@ function cacheKeyOf(baseUrl: string, token: string): string {
 export async function fetchSupportedProtocols(
   opts: FetchSupportedProtocolsOptions = {},
 ): Promise<SupportedProtocolsResult> {
-  if (isQSignSelected()) return { protocols: ['linux'], quas: ['V1_LNX_NQ_3.2.36_55173_GW_B'], source: 'qsign' }
+  if (isQSignSelected()) {
+    const selection = getSigningSelection()
+    const config = selection.provider === 'qsign' ? (selection.qsign.profile ? selection.qsign : normalizeQSignConfig(selection.qsign)) : undefined
+    return { protocols: ['linux'], quas: config ? [config.profile.document.qq.qua] : null, source: 'qsign' }
+  }
   const token = (opts.readToken ?? defaultReadToken)().trim()
   if (!token) {
     return { protocols: null, quas: null, source: 'no-token' }

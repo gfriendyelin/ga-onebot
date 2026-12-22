@@ -2,13 +2,17 @@
 !upstream.lock
 !scripts/
 !scripts/native-check.mjs
+!scripts/copy-profile-declarations.mjs
 !plugin/
 !plugin/src/
 !plugin/src/**/*.ts
 !plugin/src/**/*.tsx
+!plugin/src/**/*.js
+!plugin/src/**/*.json
 !plugin/test/
 !plugin/test/**/*.ts
 !docker/
 !docker/init.mjs
 !docker/permissions.mjs
+!docker/profile-modules.mjs
 !docker/entrypoint.sh

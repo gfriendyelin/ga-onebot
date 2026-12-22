@@ -31,7 +31,8 @@ import { invalidateSupportedProtocolsCache } from './qqProtocol/direct-lib/suppo
 import { bindLoggerFactory, setConfigLogLevel } from './support/logger'
 import { installFFmpegBridge } from './support/utils/ffmpeg'
 import * as NTQQMessaging from './universal'
-import { mountSigningSelection, normalizeSigningSelection, signingUpdateRequiresRestart } from './qqProtocol/direct-lib/signing/selection'
+import * as NTHarnessTools from './harness'
+import { mountSigningSelection, normalizeSigningSelection, setSavedSigningSelection, signingUpdateRequiresRestart } from './qqProtocol/direct-lib/signing/selection'
 import { getSignStatus } from './qqProtocol/direct-lib/sign'
 
 export const name = 'nt-protocol'
@@ -54,6 +55,7 @@ const selectionOf = (config: NTProtocolConfig): ProtocolSelection => ({
  */
 export async function apply(ctx: Context, config: NTProtocolConfig) {
   const signing = normalizeSigningSelection(config)
+  setSavedSigningSelection(config)
   const signingOwner = mountSigningSelection(signing)
   ctx.effect(() => () => signingOwner.release())
   if (signing.provider === 'native') signingOwner.setStatus(getSignStatus)
@@ -68,6 +70,7 @@ export async function apply(ctx: Context, config: NTProtocolConfig) {
   setProtocolSelection(selection)
   // Remount when switching mode, changing pure-protocol profile, or changing the bridge's QQ executable / hook mode.
   ctx.on('internal/update', (next: NTProtocolConfig, restart) => {
+    setSavedSigningSelection(next)
     if (signingUpdateRequiresRestart(normalizeSigningSelection(next))) return
     const updated = selectionOf(next)
     const directMoved = updated.mode === 'direct' && updated.protocol !== selection.protocol
@@ -109,6 +112,8 @@ export async function apply(ctx: Context, config: NTProtocolConfig) {
         msgCacheExpire: config.msgCacheExpire!,
       })
       own.plugin(NTQQMessaging)
+      // Optional upstream Harness service follows the same per-login lifecycle.
+      own.plugin(NTHarnessTools)
     })
   })
 

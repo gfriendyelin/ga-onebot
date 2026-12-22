@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { normalizeQSignConfig, type QSignConfig } from '../qsign/config'
+import { profileSummary } from '../qsign/profile-adapters'
 import { SigningError, type SigningStatus } from './types'
 
 export type SigningSelection = Readonly<{ provider: 'native' }> | Readonly<{ provider: 'qsign'; qsign: QSignConfig }>
@@ -13,6 +14,16 @@ interface SelectionState {
   status?: () => SigningStatus
 }
 const registry = globalThis as typeof globalThis & { [key]?: SelectionState }
+// 已保存值（磁盘期望配置）与进程内生效值分开记录；重启前两者可以不同。
+let savedSelection: SigningSelection | undefined
+
+export function setSavedSigningSelection(config: { mode?: string; protocol?: string; sign?: unknown }): void {
+  try { savedSelection = normalizeSigningSelection(config) } catch { savedSelection = undefined }
+}
+
+export function getSavedSigningSelection(): SigningSelection | undefined {
+  return savedSelection
+}
 
 export function normalizeSigningSelection(config: { mode?: string; protocol?: string; sign?: unknown }): SigningSelection {
   const sign = config.sign as Record<string, unknown> | undefined
@@ -20,7 +31,7 @@ export function normalizeSigningSelection(config: { mode?: string; protocol?: st
   if (!sign || typeof sign !== 'object' || Array.isArray(sign)) throw new SigningError('CONFIG_INVALID', 'Invalid signing configuration', 'new-attempt')
   if (sign.provider === undefined || sign.provider === 'native') return Object.freeze({ provider: 'native' })
   if (sign.provider !== 'qsign') throw new SigningError('CONFIG_INVALID', 'Unknown signing provider', 'new-attempt')
-  if ((config.mode ?? 'direct') !== 'direct' || (config.protocol ?? 'linux') !== 'linux') throw new SigningError('UNSUPPORTED_PROFILE', 'QSign仅支持纯协议Linux 55173扫码登录', 'new-attempt')
+  if ((config.mode ?? 'direct') !== 'direct' || (config.protocol ?? 'linux') !== 'linux') throw new SigningError('UNSUPPORTED_PROFILE', 'QSign仅支持纯协议Linux扫码登录', 'new-attempt')
   return Object.freeze({ provider: 'qsign', qsign: normalizeQSignConfig(sign.qsign) })
 }
 
@@ -59,5 +70,11 @@ export function selectedSigningStatus(): SigningStatus {
   const state = registry[key]
   const effective = getSigningSelection()
   const current = state?.status?.() ?? { provider: effective.provider, phase: 'idle', channelPending: 0, restartRequired: false, recoveryRequired: false }
-  return { ...current, restartRequired: !!state?.restartRequired, ...(current.lastError ? { lastError: { ...current.lastError } } : {}) }
+  return {
+    ...current,
+    restartRequired: !!state?.restartRequired,
+    // 当前 QSign 没有可证明远端 QQ 版本的接口，只展示当前生效快照并明确标为未报告。
+    ...(effective.provider === 'qsign' ? { profile: profileSummary(effective.qsign.profile), remoteVersion: 'unreported' as const } : {}),
+    ...(current.lastError ? { lastError: { ...current.lastError, ...(current.lastError.details ? { details: { ...current.lastError.details } } : {}) } } : {}),
+  }
 }

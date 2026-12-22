@@ -1,6 +1,6 @@
 services:
   ga-onebot:
-    image: ghcr.io/gfriendyelin/ga-onebot:b5.5
+    image: ghcr.io/gfriendyelin/ga-onebot:b5.6
     restart: unless-stopped
     stop_grace_period: 40s
     environment:
@@ -9,6 +9,9 @@ services:
       QSIGN_BASE_URL: ${QSIGN_BASE_URL:?Set QSIGN_BASE_URL in your local .env file}
       QSIGN_API_KEY: ${QSIGN_API_KEY-}
       QSIGN_AUTO_RECOVER: ${QSIGN_AUTO_RECOVER-true}
+      # 版本配置入口二选一；空字符串等同于未设置。默认留空以允许 WebUI 选择与导入。
+      QSIGN_PROFILE: ${QSIGN_PROFILE-}
+      QSIGN_PROFILE_FILE: ${QSIGN_PROFILE_FILE-}
     ports:
       - "127.0.0.1:3080:3080"
     volumes:

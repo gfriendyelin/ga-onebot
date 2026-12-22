@@ -1,3 +1,5 @@
+import type { QSignProfileDocument } from '../qqProtocol/direct-lib/qsign/profile-document'
+
 export interface BaseConnectConfig {
   type: string
   name?: string
@@ -119,7 +121,7 @@ export interface QQOfficialConfig {
 
 /** builtin:nt-protocol: how the scanned account logs in */
 export interface NTProtocolConfig {
-  sign?: { provider?: 'native' } | { provider: 'qsign'; qsign: { baseUrl: string; apiKey?: string; runtime: 'linux-3.2.36-55173'; requestTimeoutMs?: number; autoRecover?: boolean } }
+  sign?: { provider?: 'native' } | { provider: 'qsign'; qsign: { baseUrl: string; apiKey?: string; runtime: string; profile: QSignProfileDocument; requestTimeoutMs?: number; autoRecover?: boolean } }
   /** The pure protocol, or NativeQQ bridging an official QQ client */
   mode: 'direct' | 'native'
   /** The QQ client the pure protocol passes for; NativeQQ ignores it */

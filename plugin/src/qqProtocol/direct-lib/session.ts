@@ -7,10 +7,30 @@ import { isDockerEnvironment, getProtocol, type ProtocolId } from '../../support
 import { loadMachineGuidSync } from './machineGuid'
 import type { SessionInfo } from './client'
 import type { SessionProfile } from './profiles/types'
-import { QSIGN_SESSION_PROFILE } from './profiles/qsign-linux'
+import {
+  isNativeSessionProfile,
+  parseSessionNamespace,
+  qsignSessionFileName,
+  sessionFileSuffix,
+  type QSignSessionNamespace,
+} from './qsign/profile-identity'
+
+/** QSign 动态命名空间保存时需要 runtime；字符串形式只够读取旧默认格式。 */
+export interface QSignSessionScope {
+  readonly sessionProfile: QSignSessionNamespace
+  readonly profileFingerprint: string
+  readonly runtime: string
+}
+export type SessionScope = SessionProfile | QSignSessionScope
+
+const RUNTIME_PATTERN = /^linux-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-[1-9][0-9]*$/
 
 export interface PersistedSession {
-  sessionProfile?: typeof QSIGN_SESSION_PROFILE
+  sessionProfile?: QSignSessionNamespace
+  /** 动态命名空间必填：完整 64 位协议指纹。默认旧格式不写。 */
+  profileFingerprint?: string
+  /** 动态命名空间必填：由内容派生的 runtime。默认旧格式不写。 */
+  runtime?: string
   uin: string
   uid: string
   guid: string      // hex, 明文存储, 不能当加密密钥
@@ -79,23 +99,43 @@ function decryptSensitive(b64: string, associatedData?: Buffer): SensitiveFields
   return JSON.parse(plain) as SensitiveFields
 }
 
-/** 凭证不跨协议通用, 所以按协议分文件; linux 不带后缀是为了兼容老文件 */
-export function getSessionFilePathForUin(uin: string, profile: SessionProfile = getProtocol()): string {
-  if (!['linux', 'windows', 'macos', 'watch', 'ipad', 'iphone', 'harmonypad', 'harmony', QSIGN_SESSION_PROFILE].includes(profile)) throw new Error('Unsupported session profile')
-  if (profile === QSIGN_SESSION_PROFILE && !validQSignUin(uin)) throw new Error('Invalid QSign session account')
-  const suffix = profile === 'linux' ? '' : `-${profile}`
-  return join(getHostDataDir(), `qq-session-${uin}${suffix}.json`)
+function scopeParts(profile: SessionScope): { profile: SessionProfile; identity: ReturnType<typeof parseSessionNamespace>; runtime?: string } {
+  if (typeof profile === 'string') return { profile, identity: parseSessionNamespace(profile) }
+  const identity = parseSessionNamespace(profile.sessionProfile)
+  if (!identity || identity.profileFingerprint !== profile.profileFingerprint || !RUNTIME_PATTERN.test(profile.runtime)) {
+    throw new Error('Invalid QSign session scope')
+  }
+  return { profile: profile.sessionProfile, identity, runtime: profile.runtime }
+}
+
+/** 凭证不跨协议通用, 所以按协议分文件; linux 不带后缀是为了兼容老文件。 */
+export function getSessionFilePathForUin(uin: string, profile: SessionScope = getProtocol()): string {
+  const { profile: name, identity } = scopeParts(profile)
+  if (identity) {
+    if (!validQSignUin(uin)) throw new Error('Invalid QSign session account')
+    return join(getHostDataDir(), qsignSessionFileName(uin, identity.namespace))
+  }
+  if (!isNativeSessionProfile(name)) throw new Error('Unsupported session profile')
+  return join(getHostDataDir(), `qq-session-${uin}${sessionFileSuffix(name)}.json`)
 }
 
 function validQSignUin(uin: unknown): uin is string {
   return typeof uin === 'string' && /^[1-9][0-9]{0,9}$/.test(uin) && Number(uin) <= 0xffffffff
 }
 
-function validQSignMetadata(data: PersistedSession, uin: string): boolean {
-  return Boolean(data && typeof data === 'object' && data.sessionProfile === QSIGN_SESSION_PROFILE && data.uin === uin && validQSignUin(data.uin)
-    && typeof data.guid === 'string' && /^[0-9a-f]{32}$/.test(data.guid) && !/^0+$/.test(data.guid)
-    && typeof data.uid === 'string' && data.uid.length > 0 && Number.isFinite(data.savedAt) && data.savedAt >= 0
-    && (data.nick === undefined || typeof data.nick === 'string'))
+/**
+ * 校验 QSign 会话元数据：命名空间、指纹、runtime、账号、设备都必须与命名空间一致；
+ * 默认旧格式不写指纹与 runtime，继续读取 B5.5 的文件。
+ */
+function validQSignMetadata(data: PersistedSession, uin: string, identity: NonNullable<ReturnType<typeof parseSessionNamespace>>): boolean {
+  if (!(data && typeof data === 'object')) return false
+  if (data.sessionProfile !== identity.namespace || data.uin !== uin || !validQSignUin(data.uin)) return false
+  if (typeof data.guid !== 'string' || !/^[0-9a-f]{32}$/.test(data.guid) || /^0+$/.test(data.guid)) return false
+  if (typeof data.uid !== 'string' || data.uid.length === 0 || !Number.isFinite(data.savedAt) || data.savedAt < 0) return false
+  if (data.nick !== undefined && typeof data.nick !== 'string') return false
+  if (identity.legacy) return data.profileFingerprint === undefined && data.runtime === undefined
+  return data.profileFingerprint === identity.profileFingerprint
+    && typeof data.runtime === 'string' && RUNTIME_PATTERN.test(data.runtime)
 }
 
 function validQSignSensitive(fields: SensitiveFields): boolean {
@@ -106,10 +146,13 @@ function validQSignSensitive(fields: SensitiveFields): boolean {
     }) && fields.d2Key.length === 32 && fields.tgtgtKey.length === 32)
 }
 
+/** 默认命名空间沿用 v1 关联数据，保证 B5.5 的有效加密凭据可读取；动态命名空间使用 v2 绑定。 */
 function sessionAssociatedData(data: PersistedSession): Buffer | undefined {
-  return data.sessionProfile === QSIGN_SESSION_PROFILE
-    ? Buffer.from(['luckylillia-qsign-session-v1', data.sessionProfile, data.uin, data.guid, data.uid].join('\0'))
-    : undefined
+  const identity = parseSessionNamespace(data.sessionProfile)
+  if (!identity) return undefined
+  return identity.legacy
+    ? Buffer.from(['luckylillia-qsign-session-v1', identity.namespace, data.uin, data.guid, data.uid].join('\0'))
+    : Buffer.from(['luckylillia-qsign-session-v2', identity.namespace, identity.profileFingerprint, data.runtime, data.uin, data.guid, data.uid].join('\0'))
 }
 
 /** uin / uid / guid / nick 保持明文, 快速登录列表要展示 */
@@ -119,8 +162,10 @@ export function saveSession(
   guid: Buffer,
   tempPassword: Buffer,
   nick: string = '',
-  profile: SessionProfile = getProtocol(),
+  profile: SessionScope = getProtocol(),
 ): void {
+  const { identity, runtime } = scopeParts(profile)
+  if (identity && !identity.legacy && !runtime) throw new Error('QSign runtime is required for a dynamic session profile')
   const sensitive: SensitiveFields = {
     d2: session.d2.toString('hex'),
     d2Key: session.d2Key.toString('hex'),
@@ -134,31 +179,33 @@ export function saveSession(
     guid: guid.toString('hex'),
     nick,
     savedAt: Date.now(),
-    ...(profile === QSIGN_SESSION_PROFILE ? { sessionProfile: QSIGN_SESSION_PROFILE } : {}),
+    ...(identity ? { sessionProfile: identity.namespace } : {}),
+    ...(identity && !identity.legacy ? { profileFingerprint: identity.profileFingerprint, runtime } : {}),
   }
   const path = getSessionFilePathForUin(session.uin, profile)
-  if (profile === QSIGN_SESSION_PROFILE && (!validQSignMetadata(data, session.uin) || !validQSignSensitive(sensitive))) throw new Error('Invalid QSign session credentials')
+  if (identity && (!validQSignMetadata(data, session.uin, identity) || !validQSignSensitive(sensitive))) throw new Error('Invalid QSign session credentials')
   data.enc = encryptSensitive(sensitive, sessionAssociatedData(data))
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify(data, null, 2))
 }
 
 /** 没指定 uin、文件不存在、解不开 (换了机器) 都返回 null, 调用方走扫码 */
-export function loadSession(uinArg?: string, profile: SessionProfile = getProtocol()): PersistedSession | null {
+export function loadSession(uinArg?: string, profile: SessionScope = getProtocol()): PersistedSession | null {
   const specifiedUin = uinArg
   if (!specifiedUin) return null
+  const { identity } = scopeParts(profile)
   let path: string
   try { path = getSessionFilePathForUin(specifiedUin, profile) } catch { return null }
   if (!existsSync(path)) return null
   try {
     const raw = readFileSync(path, 'utf-8')
     const data = JSON.parse(raw) as PersistedSession
-    if (profile === QSIGN_SESSION_PROFILE ? !validQSignMetadata(data, specifiedUin) : data?.sessionProfile !== undefined) return null
+    if (identity ? !validQSignMetadata(data, specifiedUin, identity) : data?.sessionProfile !== undefined) return null
     // 只认加密格式, 旧的明文 session 也当无效
     if (!data.enc) return null
     try {
       const s = decryptSensitive(data.enc, sessionAssociatedData(data))
-      if (profile === QSIGN_SESSION_PROFILE && !validQSignSensitive(s)) return null
+      if (identity && !validQSignSensitive(s)) return null
       data.d2 = s.d2
       data.d2Key = s.d2Key
       data.tgt = s.tgt
@@ -175,28 +222,28 @@ export function loadSession(uinArg?: string, profile: SessionProfile = getProtoc
 }
 
 /** 只列有 enc 的 session, 不试解密: 换了机器的也会列出来, 选了再失败退回扫码 */
-export function listAvailableSessions(profile: SessionProfile = getProtocol()): Array<{ uin: string; uid: string; nick: string; savedAt: number; protocol: ProtocolId; sessionProfile?: typeof QSIGN_SESSION_PROFILE }> {
+export function listAvailableSessions(profile: SessionScope = getProtocol()): Array<{ uin: string; uid: string; nick: string; savedAt: number; protocol: ProtocolId; sessionProfile?: QSignSessionNamespace }> {
   const dir = getHostDataDir()
+  const { profile: active, identity: activeIdentity } = scopeParts(profile)
   let entries: string[]
   try {
     entries = readdirSync(dir)
   } catch {
     return []
   }
-  // 只能快速登录当前协议的账号
-  const active = profile
-  const out: Array<{ uin: string; uid: string; nick: string; savedAt: number; protocol: ProtocolId; sessionProfile?: typeof QSIGN_SESSION_PROFILE }> = []
+  const out: Array<{ uin: string; uid: string; nick: string; savedAt: number; protocol: ProtocolId; sessionProfile?: QSignSessionNamespace }> = []
   for (const name of entries) {
-    // 无后缀 = linux; 带后缀 = 对应协议
-    const m = /^qq-session-(\d+)(?:-(linux|windows|macos|watch|ipad|iphone|harmonypad|harmony|qsign-linux-55173))?\.json$/.exec(name)
+    // 无后缀 = linux; 带后缀 = 对应协议或 QSign 命名空间
+    const m = /^qq-session-(\d+)(?:-(linux|windows|macos|watch|ipad|iphone|harmonypad|harmony|qsign-linux-55173|qsign-p1-[0-9a-f]{64}))?\.json$/.exec(name)
     if (!m) continue
     const fileProfile = (m[2] as SessionProfile) || 'linux'
-    if (fileProfile !== active) continue
-    const fileProtocol = fileProfile === QSIGN_SESSION_PROFILE ? 'linux' : fileProfile
+    const fileIdentity = parseSessionNamespace(fileProfile)
+    if (activeIdentity ? fileIdentity?.namespace !== activeIdentity.namespace : fileProfile !== active) continue
+    const fileProtocol: ProtocolId = fileIdentity ? 'linux' : fileProfile as ProtocolId
     try {
       const raw = readFileSync(join(dir, name), 'utf-8')
       const data = JSON.parse(raw) as PersistedSession
-      if (fileProfile === QSIGN_SESSION_PROFILE ? !validQSignMetadata(data, m[1]) : data?.sessionProfile !== undefined) continue
+      if (fileIdentity ? !validQSignMetadata(data, m[1], fileIdentity) : data?.sessionProfile !== undefined) continue
       if (!data.enc || !data.uin) continue
       out.push({
         uin: data.uin,
@@ -204,7 +251,7 @@ export function listAvailableSessions(profile: SessionProfile = getProtocol()): 
         nick: data.nick || '',
         savedAt: data.savedAt || 0,
         protocol: fileProtocol,
-        ...(fileProfile === QSIGN_SESSION_PROFILE ? { sessionProfile: QSIGN_SESSION_PROFILE } : {}),
+        ...(fileIdentity ? { sessionProfile: fileIdentity.namespace } : {}),
       })
     } catch {
       // skip malformed
@@ -213,13 +260,14 @@ export function listAvailableSessions(profile: SessionProfile = getProtocol()): 
   return out.sort((a, b) => b.savedAt - a.savedAt)
 }
 
-export function deleteSession(uin: string, profile: SessionProfile = getProtocol()): void {
+export function deleteSession(uin: string, profile: SessionScope = getProtocol()): void {
   try { unlinkSync(getSessionFilePathForUin(uin, profile)) } catch {}
 }
 
-export function persistedToSessionInfo(persisted: PersistedSession, profile: SessionProfile = getProtocol()): SessionInfo {
-  if (profile === QSIGN_SESSION_PROFILE) {
-    if (!validQSignMetadata(persisted, persisted.uin) || !validQSignSensitive(persisted as SensitiveFields)) throw new Error('Invalid QSign restored session')
+export function persistedToSessionInfo(persisted: PersistedSession, profile: SessionScope = getProtocol()): SessionInfo {
+  const { identity } = scopeParts(profile)
+  if (identity) {
+    if (!validQSignMetadata(persisted, persisted.uin, identity) || !validQSignSensitive(persisted as SensitiveFields)) throw new Error('Invalid QSign restored session')
   } else if (persisted.sessionProfile !== undefined) throw new Error('Session profile mismatch')
   return {
     uin: persisted.uin,

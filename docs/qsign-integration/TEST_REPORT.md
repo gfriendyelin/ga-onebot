@@ -1,5 +1,66 @@
 # 验证记录
 
+## B5.6 候选修复与兼容上游合并 · 2026-12-22
+
+本候选以正式仓库 B5.5 基线为起点，只修改 GA OneBot 的插件覆盖、Docker 工具、测试和文档。NTQQ 上游锁定为兼容 LLBot 9.0.13 SDK 1.2 的提交 [`a6dba059c5ccadd49d435ff68a02ada3c63c135e`](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol/commit/a6dba059c5ccadd49d435ff68a02ada3c63c135e)。合入的上游内容包括消息事件转换、Store、Harness 工具和登录生命周期注册。需要 SDK 1.3、Cordis 新计时器接口或宿主迁移的提交没有合入。
+
+| 命令 | 结果 |
+| --- | --- |
+| `node node_modules/typescript/bin/tsc --noEmit` | 通过 |
+| `node node_modules/vitest/vitest.mjs run --silent` | 87 个测试文件、826 项通过 |
+| `node --test test/*.test.mjs` | 53 项通过 |
+| `node scripts/build.mjs` | 通过，插件、公共 API、WebUI 与 Native 资源校验完成 |
+| `node scripts/copy-profile-declarations.mjs .` 与严格消费检查 | 通过，5 个共享声明已复制，`b56-consumer` 与迁移消费用例通过 |
+
+启动与迁移回归覆盖暂存配置完整比对、安装登记中断、损坏 GUID、旧 schema 迁移、迁移日志摘要、协议指纹与 runtime 交叉校验。恢复回归覆盖外部归属、终态历史、显式退出、快照冲突、关闭确认后的断网、第三次尝试本地收尾和二次设备选择。WebUI 回归覆盖文件选择乱序、预设切换、状态失败锁定和保存时保留其他面板更新。
+
+本机没有 Docker CLI，因此 Docker build、Linux smoke、真实 QSign 服务、测试号扫码和 NAS 卷迁移没有执行。此次测试没有访问生产数据，也没有修改 LLBot、DeepSuki-QSign 或 NTQQ 上游仓库。
+
+## B5.6 版本配置化 · 2026-12-21
+
+Windows x64，Node.js 24.24.0。按 Dockerfile 的方式在独立目录解出上游 `067d1655c642bddc8227212e516668dad2a16412`，执行 `npm ci --ignore-scripts`，再覆盖本仓库的 `plugin/src` 与 `plugin/test`。未登录真实账号，未操作 NAS，未发送聊天消息。
+
+| 命令 | 结果 |
+| --- | --- |
+| `node node_modules/typescript/bin/tsc --noEmit` | 通过 |
+| `node node_modules/vitest/vitest.mjs run --silent` | 77 个测试文件、713 项通过；基线 687 项全部保留，新增 26 项 |
+| `node --test test/*.test.mjs` | 28 项通过；基线 22 项全部保留，新增 6 项 |
+| `node scripts/build.mjs` | 通过：插件、公共 API、WebUI 与 Native 资源校验 |
+
+覆盖范围：
+
+- 严格文档：默认预设逐字段解析、固定指纹向量 `8ca3068…ec421`、字段顺序与 id 不影响指纹、任一协议字段或适配器版本变化改变身份、缺失/未知字段、数组、`null`、字符串数字、浮点、溢出、QUA 冲突、内置 id 冒用与危险键。
+- 配置与快照：旧 `runtime` 兼容、`runtime`/`profile` 冲突拒绝、未知 runtime 拒绝、未挂载选择时默认预设、按指纹重建协议 profile、`appClientVersion` 与 `wtLoginFrameVer` 不联动。
+- 会话：默认文件路径、字段与 v1 关联数据保持；自定义指纹独立文件、命名空间、指纹、runtime 与 v2 关联数据；元数据、账号、设备和跨命名空间篡改均拒绝；相同协议内容不同 id 仍映射旧命名空间。
+- 迁移与互斥：B5.5 归属与事务迁移到 schema 2 并保留主动退出、阶段、次数和时间；`closing` 迁移后仍为 `uncertain` 且不重放；未知文件变化暂停；干净切换提交新绑定并保留各版本账号记忆；旧版本残留状态阻止切换；物理设备键不含版本指纹。
+- Docker 与工具：两个环境变量互斥、未知预设、非绝对路径、文件不存在或超大、空字符串语义、已保存 profile 优先、同路径内容变化被识别、profile/runtime 不一致拒绝、旧状态阻止切换且不修改配置、只读检查输出 profile 与“远端版本未报告”且不泄露密钥、地址、GUID 或路径。
+- 路由与页面数据：`/sign/profile` 暴露生效/已保存摘要、内置预设、受管来源和未报告版本；预览接受有限大小 JSON、拒绝跨站与非法内容、不保存、不登录、不调用恢复；内置 id 冲突返回字段错误。
+
+未执行项（环境阻塞）：
+
+- `docker compose config --quiet`、`docker build`、`sh docker/smoke.sh`：本机没有 Docker CLI。
+- 真实账号扫码、在线验证、受控异常退出、主动退出重启：本轮未获得账号与 QSign 运行时授权。
+- B5.5 数据卷升级实测、`QSIGN_PROFILE_FILE` 在真实容器内的降权读取：需要 Docker 环境。
+- 跨版本真实登录：当前 DeepSuki-QSign 仍固定 Linux 55173，没有可用的新运行时与可信参数。
+
+因此本轮结论是“配置机制与隔离已由自动化测试验证，默认 55173 保持兼容，新增运行时兼容性未验证”。合成配置不能写成线上兼容或登录成功。
+
+## B5.6 审查问题修正 · 2026-12-21
+
+独立审查发现 9 项问题（3 项 P1、6 项 P2），均已在自有覆盖层修正，未修改 LLBot、DeepSuki-QSign 或上游构建脚本。
+
+- R01 保存前完整校验：导出的 Config 在 `~standard.validate` 中先执行 schemastery 字段解析，再执行与运行时一致的 `normalizeSigningSelection` 跨字段校验；无效 QUA、runtime/profile 冲突、内置 id 冒用等在写盘前被拒绝，返回字段路径。`runtime` 取消默认值并隐藏，避免与自定义 profile 自动冲突。
+- R02 无有效实例锁不改状态：`select` 仅在启用恢复、实例锁有效且实例归属匹配时才把 `closing` 转为 `uncertain` 或迁移；无 guard、禁用恢复时保持只读。
+- R03 迁移日志优先：启动时若存在 `.profile-migration.json`，即使数据文件已是 schema 2，也先完成迁移日志核对再进入原有 `uncertain` 转换。
+- R04 先确认归属再迁移：只有当前安装标识与 owner 一致时才迁移旧记录；他属记录保持原样，按原有显式接管流程处理。
+- R05 等价快照不冲突：历史快照按重新解析的协议指纹比较，仅展示 id 不同的等价配置复用同一快照。
+- R06 已保存状态正确解析：`/sign/profile` 识别规范化后的 `ResolvedQSignProfile` 并校验其指纹，不再把快照当原始文档解析。
+- R07 保存条件修正：主保存按钮不再依赖当前后端或受管状态；从 Native 可切到 QSign 并补齐默认或受管版本；版本受环境管理时表单隐藏版本字段、保留受管 profile/runtime，连接与恢复设置仍可保存。
+- R08 归属写入统一校验：所有 managed 记录写入复用 `validateManagedV2` 与 8192 字节上限，第 17 个账号条目在提交前拒绝且保留原文件。
+- R09 声明进入产物：新增 `scripts/copy-profile-declarations.mjs` 在构建后把共享纯 ESM 模块的 `.d.ts` 复制进 `lib/declarations`，Dockerfile 构建步骤与 `.dockerignore` 白名单已接入；最小 TypeScript 消费检查通过。
+
+复核结果（同一环境）：`tsc --noEmit` 通过；插件 79 个测试文件、732 项通过（含审查方 7 项回归检查与本仓库新增回归）；仓库维护测试 29 项通过；完整构建通过；`b56-consumer.ts` 消费 `lib/declarations/support/types` 的 TypeScript 检查通过。Docker build / Compose / Linux smoke 与真实账号回归仍未执行（本机无 Docker 与授权环境）。
+
 ## B5.5 测试号异常退出实测结果
 
 Linux amd64 Docker 隔离实例中，修正版本 `1bbf6e1765a1364b3b7c785468ee5daf3c7fdde3` 复测通过。测试号只扫码一次。本轮总共执行两次 SIGKILL，首轮发现问题，修正后再次强制退出，约 8 秒后免扫码恢复上线，恢复事务为 recovered，注册和心跳验证通过。随后实际观察 68 秒，12 次状态检查均在线。

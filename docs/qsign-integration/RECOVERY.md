@@ -4,12 +4,22 @@ B5.5 提供自动恢复、首次接管和本机只读检查。通过现有 WebUI
 
 ## 升级后通常只需接管一次
 
-1. 正常停止旧容器，备份原数据目录，用 B5.5 镜像沿用原挂载和 `PUID/PGID` 重建。
+1. 正常停止旧容器，备份原数据目录，用 B5.6 镜像沿用原挂载和 `PUID/PGID` 重建。B5.5 数据卷会在受管启动时自动迁移，无需再次接管。
 2. 确认其他旧容器、自动任务及其他主机副本已经停止使用同一设备。
 3. 进入 WebUI 的 QSign 状态区域，点击“接管并恢复当前设备”并确认独占管理。若设备已在线，此操作只登记归属。
 4. 等待重建会话、恢复登录和心跳验证。显示等待扫码时使用正常扫码流程，无需手动找设备文件。
 
 新安装会登记本实例创建的设备。自动恢复默认开启，可用 `QSIGN_AUTO_RECOVER=false` 关闭。直接 docker run 不传该变量时沿用已保存的值，Compose 模板默认传 true，需要关闭时在其环境变量中明确设置 false。
+
+## 版本切换与旧数据迁移（B5.6）
+
+B5.6 的归属记录与恢复事务为 schema 2，记录当前版本绑定与按完整指纹索引的账号记忆。受管启动在取得真实实例锁后，把 B5.5 的 schema 1 记录迁移到默认预设：保留上次账号、主动退出（`resumeAllowed=false`）、事务 id、阶段、次数和时间，不修改 QQ 登录文件、设备 GUID 或安装 UUID。迁移使用 `.profile-migration.json` 与 `archive/profile-migration/<id>/` 备份，按文件摘要续跑；发现未知变化时暂停并保留原文件。
+
+切换版本前先正常停止旧实例。目标版本启动时，如果同一物理设备上仍有旧版本的活动标记或未结束事务，登录和自动恢复会被阻止，界面显示旧 runtime、新 runtime 和恢复阶段。此时应切回旧配置完成收尾，不要删除 `qsign-state`、不要手工改事务阶段。旧事务处于 `closing` 时仍进入 `uncertain`，不会因为迁移获得一次无条件重发。
+
+每次真正应用配置时，完整文档保存在 `qsign-state/profiles/<完整指纹>.json`，用于展示旧绑定和切回旧配置。预览与只读检查不会创建该文件。
+
+在 B5.6 内切回旧版本，正常停机后切回匹配的 QSign 运行时与用户配置，再读取该版本独立保存的凭据；票据是否仍有效由实际登录验证。把镜像降回 B5.5 前必须使用升级前的停机备份，因为 B5.5 未必理解 schema 2 元数据。
 
 ## 自动恢复如何处理残留
 
@@ -44,7 +54,7 @@ docker stop -t 40 ga-onebot
 docker inspect -f 'running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' ga-onebot
 docker run --rm --network none --read-only --user 1000:1000 \
   --volumes-from ga-onebot:ro --entrypoint node \
-  ghcr.io/gfriendyelin/ga-onebot:b5.5 /opt/ga-onebot/qsign-check.mjs
+  ghcr.io/gfriendyelin/ga-onebot:b5.6 /opt/ga-onebot/qsign-check.mjs
 ```
 
 将用户编号替换为原实例的 `PUID:PGID`。保留已停止的旧容器，以便检查命令复用原挂载。另行指定 `LLBOT_DATA_DIR` 的部署需传入相同变量。原容器尚在运行时，也可用 README 的 `docker exec` 命令，但此时的记录不能判为残留。

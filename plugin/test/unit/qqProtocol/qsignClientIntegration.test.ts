@@ -149,7 +149,7 @@ describe('QSign with the real DirectProtocolClient', () => {
     protocol['bindDirectClientEvents'](f.client)
     try {
       await protocol['initDirectClient']()
-      expect(load).toHaveBeenCalledWith('10001', 'qsign-linux-55173')
+      expect(load).toHaveBeenCalledWith('10001', expect.objectContaining({ sessionProfile: 'qsign-linux-55173', runtime: 'linux-3.2.36-55173' }))
       expect(protocol.selfInfo.online).toBe(true)
     } finally { await protocol['stop']() }
   })

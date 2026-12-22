@@ -69,6 +69,9 @@ try {
   assert.equal(matches[0].config.sign.provider, 'qsign')
   assert.ok(!matches[0].config.autoLoginUin)
   assert.equal(matches[0].config.sign.qsign.autoRecover, true)
+  assert.equal(matches[0].config.sign.qsign.runtime, 'linux-3.2.36-55173')
+  assert.equal(matches[0].config.sign.qsign.profile.schemaVersion, 1)
+  assert.equal(matches[0].config.sign.qsign.profile.qq.build, 55173)
   const deviceState = join(data, 'plugin-data/@luckylillia-dev+plugin-nt-protocol/qsign-state')
   assert.ok(readdirSync(deviceState).some(name => /^[a-f0-9]{64}\.managed\.json$/.test(name)),
     'The real LLBot instance worker must verify the ancestor lock and register its device')

@@ -6,11 +6,23 @@ LLBot 9.0.13 → NTQQ 插件 `apply` → `normalizeSigningSelection` → `mountS
 
 | 环节 | Native | QSign |
 | --- | --- | --- |
-| 启动 | 旧配置默认选择。保留 Auth Token 与官方能力查询 | 显式选择，仅 Direct Linux 55173。由服务端负责签名授权 |
+| 启动 | 旧配置默认选择。保留 Auth Token 与官方能力查询 | 显式选择，仅 Direct Linux。版本参数来自严格 JSON 生效快照 |
 | 请求 | setupSign → createSigningRuntime → createNativeSignBackend → 官方 addon | sendQSignCommand → QSignClientBinding.sign → createQSignProvider → HTTP /sign |
 | 令牌 | client-native，原有客户端与 Native 模块处理获取及刷新 | remote-sdk，服务端维护签名令牌。客户端不接管其刷新，也不复用官方 Auth Token |
-| 登录凭据 | 沿用各平台存档路径 | 独立 qsign-linux-55173 存档，校验账号、设备及会话信息。签名 API Key 与 QQ 登录凭据用途不同 |
-| 交付 | 源码保留原实现，构建层验证官方 Native 模块 | 最终镜像只带 QSign 运行所需文件 |
+| 登录凭据 | 沿用各平台存档路径 | 默认预设沿用 `qsign-linux-55173` 存档；其他协议内容使用 `qsign-p1-<指纹>` 独立存档，校验账号、设备、runtime 与会话信息。签名 API Key 与 QQ 登录凭据用途不同 |
+| 交付 | 源码保留原实现，构建层验证官方 Native 模块 | 最终镜像只带 QSign 运行所需文件，并复制共享版本解析模块 |
+
+## 版本配置层（B5.6）
+
+`sign.qsign.profile` 是唯一版本来源，`runtime` 由 `linux-<version>-<build>` 派生。`profile-document.js` 负责严格校验与指纹输入，`profile-node.js` 负责文件读取与 SHA-256，`profile-adapters.js` 只接收已校验文档与指纹并声明能力，`profile-identity.js` 负责命名空间映射。插件构建与 `/opt/ga-onebot/profile/` 使用同一份源码。
+
+进程启动时构造一份只读快照：`normalizeQSignConfig` → `ResolvedQSignProfile` → `getProtocolProfile` 按指纹缓存 ProtocolProfile。客户端参数、能力展示、会话路径和恢复绑定都从该快照读取；保存或外部文件变化只标记待重启。协议模板中的 Buffer 由适配器复制，UI 与导入文档拿不到可变引用。
+
+会话侧只有默认指纹映射旧命名空间与旧关联数据；其他指纹使用完整指纹构造文件身份与 v2 关联数据。物理设备键仍只由签名端点与 GUID 决定，与版本无关。
+
+## 恢复元数据（B5.6）
+
+设备归属记录升级为 schema 2，携带 `activeProfile` 与按完整指纹索引的 `accounts`；恢复事务也携带 `profileFingerprint` 与 `runtime`。B5.5 的 schema 1 记录在持有真实实例锁后通过迁移日志、原文件摘要与备份迁移，保留主动退出状态与事务阶段。旧版本仍有活动标记或未结束事务时，目标 profile 被阻止并给出可操作提示，不会自动远端关闭或删除本地记录。真正应用 profile 时把完整文档保存到 `qsign-state/profiles/<指纹>.json`，预览与只读检查不创建文件。
 
 ## 回调和连接
 

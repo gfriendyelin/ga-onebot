@@ -3,7 +3,6 @@ import { Cmd } from './cmd'
 import { getLogger } from '../../support/logger'
 import { AppInfo, DeviceInfo, getDeviceNameForGuid } from './appInfo'
 import { getActiveProfile, isMobileFamily, type ProtocolProfile } from './profiles'
-import { QSIGN_SESSION_PROFILE } from './profiles/qsign-linux'
 import { randomBytes } from 'node:crypto'
 import { getCachedMobileDevice } from './mobile/device'
 
@@ -46,7 +45,7 @@ function protoMessageField(field: number, content: Buffer): Buffer {
 // Real QQ 3.2.28: {f1:1, f2:{f1:0}, f3:0, f4:unix_seconds}. watch keeps the 4B {f1:1, f2:{f1:1}} its PoC ran with:
 // the 14B shape was never verified there, and three rejected heartbeats in a row make startHeartbeat disconnect.
 export function buildSsoHeartBeat(profile: ProtocolProfile = getActiveProfile()): Buffer {
-  if (profile.profileId === QSIGN_SESSION_PROFILE) return protoVarintField(1, 1)
+  if (profile.reserveVariant === 'qsign-linux') return protoVarintField(1, 1)
   if (profile.family === 'watch') {
     return Buffer.concat([
       protoVarintField(1, 1),
@@ -149,7 +148,7 @@ function buildQSignInfoSync(guid: Buffer, profile: ProtocolProfile, options: Reg
 }
 
 export function buildSsoInfoSync(guid: Buffer, isFirstOnline: boolean = true, options: RegisterOptions = {}): Buffer {
-  if (options.profile?.profileId === QSIGN_SESSION_PROFILE) return buildQSignInfoSync(guid, options.profile, options)
+  if (options.profile?.reserveVariant === 'qsign-linux') return buildQSignInfoSync(guid, options.profile, options)
   const mobile = isMobileFamily(getActiveProfile().family)
   const now = BigInt(Math.floor(Date.now() / 1000))
   const parts: Buffer[] = []

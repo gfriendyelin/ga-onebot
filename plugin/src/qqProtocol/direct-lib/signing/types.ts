@@ -1,7 +1,8 @@
 import type { RelayPacket, SignLog } from '../../../native/sign-types'
 
 export type ProviderKind = 'native' | 'qsign'
-export type RuntimeId = 'linux-3.2.36-55173'
+/** 由已解析版本文档派生，例如 `linux-3.2.36-55173`。 */
+export type RuntimeId = string
 
 export interface SignResult {
   sign: Buffer
@@ -87,6 +88,8 @@ export interface SigningErrorDetails {
   readonly httpStatus?: number
   readonly operation?: string
   readonly systemCode?: string
+  /** 配置校验失败的字段路径，只包含字段名，不回显内容。 */
+  readonly field?: string
 }
 
 export interface SigningDiagnostics {
@@ -108,6 +111,12 @@ export interface SigningRecovery {
   readonly startedAt?: number
   readonly updatedAt?: number
   readonly lastError?: string
+  /** 物理设备上次绑定的版本；不代表该设备此刻在线。 */
+  readonly activeProfile?: Readonly<{ profileFingerprint: string; runtime: string }>
+  /** 当前进程希望切换到的版本。 */
+  readonly targetProfile?: Readonly<{ profileFingerprint: string; runtime: string }>
+  /** 旧版本仍有未结束状态时，切换被阻止的原因信息。 */
+  readonly profileMismatch?: Readonly<{ oldRuntime?: string; newRuntime: string; stage?: string }>
 }
 
 export class SigningError extends Error {
@@ -149,6 +158,25 @@ export interface SigningStatus {
   readonly lastError?: Readonly<{ code: SigningErrorCode; message: string; details?: Readonly<SigningErrorDetails> }>
   readonly diagnostics?: SigningDiagnostics
   readonly recovery?: SigningRecovery
+  /** 当前进程生效的 QSign 版本摘要；来源仍由配置/环境决定。 */
+  readonly profile?: Readonly<{
+    id: string
+    runtime: string
+    profileFingerprint: string
+    profileFingerprintShort: string
+    sessionNamespace: string
+    adapter: string
+    adapterVersion: number
+    platform: string
+    loginMethods: string[]
+    version: string
+    build: number
+    appId: number
+    appClientVersion: number
+    builtin: boolean
+  }>
+  /** 当前 QSign 没有可证明远端 QQ 版本的接口，固定为未报告。 */
+  readonly remoteVersion?: 'unreported'
 }
 
 export interface BackendContext {
