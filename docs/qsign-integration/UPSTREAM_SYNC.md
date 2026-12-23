@@ -20,12 +20,14 @@
 | review | 签名、Native、协议、配置、依赖、覆盖文件、增删、改名、未知路径和可疑调用等，整批生成待审草稿。 |
 | conflict | 文本冲突、覆盖文件被删除、Provider 保留区、路径碰撞或链接等，丢弃本次所有候选源码改动，仅生成报告和草稿。发布检查禁止直接合入冲突报告。 |
 
+上游新增的文件若已提前择取到本地，只有双方均为普通文本文件、唯一路径及大小写一致、内容一致（允许 LF/CRLF 差异）时，才记录为已包含并进入 `review`，不重复覆盖。内容不同、异常模式、符号链接和保留区仍阻断。
+
 检查使用路径、差异行和函数名提示，不能完整解析跨模块调用链。审核人须查看比较中的实际调用者、导入、令牌归属、报文、注册及停机顺序。签名改动即使没有文本冲突也不能自动合并。
 
 ## 写入与权限
 
 1. `verify` 与 `propose` 分开读取同一运行的补丁并核对 SHA-256。前者只读，构建并两次离线启动，后者只写候选分支和 PR，不执行上游脚本。冲突时跳过构建，保留报告。普通 PR 和人工处理后的 PR 也有独立兼容性工作流。
-2. 候选分支名为 `sync/ntqq-<目标提交>`。已开或已关闭的同目标 PR 都会去重。已存在的分支不强推，内容或父提交不匹配则暂停。创建 PR 失败时看作业摘要中的比较链接，检查 [Actions 权限设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。仓库需允许 Actions 创建 PR。工作流不自动批准任何 PR。
+2. 候选分支名为 `sync/ntqq-<目标提交>-<本地 main 基线>`。PR 已创建时，旧格式 `sync/ntqq-<目标提交>` 和同目标所有新格式分支的已开、已关闭记录都会去重，跨基线也不会自动重开被拒绝的目标。若推送成功但创建 PR 失败，main 推进后会使用新的确定性分支，保留原孤立分支。相同基线的已有分支仍校验内容和父提交，不匹配则暂停，不强推。创建 PR 失败时看作业摘要中的比较链接，检查 [Actions 权限设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)。仓库需允许 Actions 创建 PR。工作流不自动批准任何 PR。
 3. 仅当显式设置 `UPSTREAM_AUTO_MERGE=true`、main 有平台保护、同次验证成功且只涉及合规数据或文档，才会尝试自动合并。仅处理本次新建的机器人 PR，复核仓库、目标分支、基线、已测提交、非草稿和 GitHub 的 clean 状态。合并时指定头提交，拒绝或条件未就绪则交人工。合并成功后显式触发 Docker 构建，详见 [GitHub 事件触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
 4. [CODEOWNERS](../../.github/CODEOWNERS) 指定审查人。平台强制审核还需 main 的保护规则。建议禁止强推、要求分支保持最新、要求 compatibility 成功并启用代码所有者审核。若平台要求审核，机器人不会绕过。没有在本次提交中更改仓库级权限或规则。
 

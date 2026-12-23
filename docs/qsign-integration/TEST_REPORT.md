@@ -1,5 +1,18 @@
 # 验证记录
 
+## 上游同步误报与孤立候选恢复 · 2026-12-23
+
+针对 [Actions 51292208290](https://github.com/gfriendyelin/ga-onebot/actions/runs/51292208290) 修复同步工具，未更改插件覆盖、`upstream.lock` 或 `llbot.lock`。两处冲突文件与上游目标逐字节相同，误报来自旧基线不存在时的无条件阻断。相同新增普通文本现需人工审核；真实冲突、模式异常、符号链接、大小写及保留路径继续阻断。候选发布增加本地基线分支名，分页保留同目标所有 PR 的拒绝/去重记录，恢复推送后建 PR 失败且 main 推进的场景，不强推旧分支。
+
+| 验证 | 结果 |
+| --- | --- |
+| `node --test test/*.test.mjs` | 81 项，80 通过、0 失败、1 跳过；跳过项为 Windows 无权限创建工作树符号链接，索引符号链接检查通过 |
+| 实际上游 `a6dba059…` 至 `5a8d59f…` 的 20 路径只读预览 | `review`，两处相同新增覆盖不再误报，`eligible=false`，没有写候选文件或推进版本锁 |
+| 候选发布故障模拟 | 覆盖创建 PR 失败、main 推进后恢复、旧孤立分支保留、分页已关闭 PR 去重、树/父提交不匹配阻断和复用分支禁止自动合并 |
+| 独立代码复核及 `git diff --check` | 通过，补齐重复大小写覆盖路径回归 |
+
+本机没有 Docker CLI；本次没有重跑插件构建，也没有执行真实账号操作。SDK 1.3 和 `std:timer` 迁移不在本修复内，升级候选仍需独立兼容性验证。推送后的 Linux 兼容性结果以修复 PR 的 Actions 为准。
+
 ## B5.6 候选修复与兼容上游合并 · 2026-12-22
 
 本候选以正式仓库 B5.5 基线为起点，只修改 GA OneBot 的插件覆盖、Docker 工具、测试和文档。NTQQ 上游锁定为兼容 LLBot 9.0.13 SDK 1.2 的提交 [`a6dba059c5ccadd49d435ff68a02ada3c63c135e`](https://github.com/linyuchen/lucky-lillia-plugin-ntqq-protocol/commit/a6dba059c5ccadd49d435ff68a02ada3c63c135e)。合入的上游内容包括消息事件转换、Store、Harness 工具和登录生命周期注册。需要 SDK 1.3、Cordis 新计时器接口或宿主迁移的提交没有合入。

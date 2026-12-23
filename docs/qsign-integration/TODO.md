@@ -25,6 +25,8 @@
 
 ## 已实现，仍待实际事件验证
 
+- 2026-12-23 已修复相同新增覆盖误报及旧孤立候选阻塞。实际完整上游范围已只读重现为 `review`；推送后的兼容性和候选发布结果以对应 Actions 为准，未把 SDK 迁移记为已完成。
+
 - GitHub 定时触发、机器人首次建 PR、权限不足后的比较链接、重复任务去重。
 - 自动合并保持关闭。仅在维护者明确启用并满足平台保护时验证低风险合并和发布联动。
 - 查看当前提交的 [镜像构建](https://github.com/gfriendyelin/ga-onebot/actions/workflows/docker.yml) 和 [上游比较](https://github.com/gfriendyelin/ga-onebot/actions/workflows/upstream-sync.yml) 结果，区分工作流执行成功与候选可合并。

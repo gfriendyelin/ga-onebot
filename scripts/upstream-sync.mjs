@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -128,8 +128,22 @@ export function plan(root, upstream, target = 'HEAD') {
       blocked = true
     } else if (ours) {
       reason = '覆盖文件三方合并'
-      if (!before || !after || ours !== path || before.mode !== '100644' || after.mode !== '100644') {
+      if (!after || ours !== path || (before && before.mode !== '100644') || after.mode !== '100644') {
         blocked = true
+      } else if (!before) {
+        // An upstream addition may already have been cherry-picked into our overlay.
+        // Accept only identical regular text files; all other add/add cases stay blocked.
+        const file = join(root, 'plugin', path)
+        const index = git(root, 'ls-files', '--stage', '-z', '--', 'plugin/' + path)
+        if (overlay.filter(file => file.toLowerCase() === path.toLowerCase()).length !== 1 ||
+            !/^100644 [0-9a-f]{40} 0\t/.test(index) || !lstatSync(file).isFile()) {
+          blocked = true
+        } else {
+          const content = normalize(readFileSync(file, 'utf8'))
+          const next = normalize(read(after))
+          if (/[\0\ufffd]/.test(content + next) || content !== next) blocked = true
+          else reason = '新增覆盖文件已包含，内容一致，需人工审核'
+        }
       } else {
         const content = normalize(readFileSync(join(root, 'plugin', path), 'utf8'))
         const merged = mergeText(content, read(before), read(after))
