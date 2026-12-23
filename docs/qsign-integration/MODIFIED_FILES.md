@@ -4,6 +4,8 @@
 
 ## B5.6 版本配置化新增与修改
 
+2026-12-23 同步维护修复：`scripts/upstream-sync.mjs` 识别已包含且相同的新增普通文本覆盖；`scripts/publish-candidate.mjs` 按上游和本地基线命名候选、分页保留同目标所有 PR 记录；`test/upstream-sync.test.mjs` 与 `test/merge-policy.test.mjs` 覆盖误报、真实冲突及发布中断恢复。同步更新本清单、交接、验证、变更、待办及同步手册。插件覆盖和版本锁未修改。
+
 共享规则以纯 ESM（`.js` + `.d.ts`）实现，插件构建与 Docker 工具共用同一份源码，镜像内复制到 `/opt/ga-onebot/profile/`，不产生第二份校验实现。
 
 | 文件 | 类型 | 行为与原因 |
