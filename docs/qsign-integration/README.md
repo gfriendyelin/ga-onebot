@@ -2,7 +2,7 @@
 
 GA OneBot 将独立的 QSign 后端接入 NTQQ 协议插件。LLBot 主程序和 DeepSuki-QSign 服务都由各自上游维护。本项目只维护插件差异、容器和自动检查工具。
 
-当前为 B5.6 候选运行时代码：QSign 版本参数由严格 JSON 配置驱动，默认预设仍为 Linux 3.2.36-55173。正式构建使用 [upstream.lock](../../upstream.lock) 中的提交。当前锁定的是与 LLBot 9.0.13 SDK 1.2 兼容的 NTQQ 提交 `a6dba059c5ccadd49d435ff68a02ada3c63c135e`，并合入消息事件、Store 和 Harness 工具等不冲突更新。候选提交未经合并不会进入发布镜像。支持 linux/amd64 镜像、Direct、Linux 扫码。
+当前为 B5.6 候选运行时代码：QSign 版本参数由严格 JSON 配置驱动，默认预设仍为 Linux 3.2.36-55173。正式构建使用 [upstream.lock](../../upstream.lock) 中的提交，当前锁定 NTQQ 1.3.0 提交 `5a8d59f60b7d4023f46fa1150cc2eacb645f6160`，并将本地覆盖中的 Cordis 计时器注入迁移到 `std:timer`。LLBot 锁定 `v9.1.1`。候选提交未经合并不会进入发布镜像。支持 linux/amd64 镜像、Direct、Linux 扫码。
 
 1. [运行与配置](../../README.md) 包含 docker run、Compose、环境变量、版本选择、数据卷及停机方法。
 2. [版本配置格式](PROFILE_FORMAT.md) 说明 JSON 契约、指纹、命名空间、快照与迁移边界。

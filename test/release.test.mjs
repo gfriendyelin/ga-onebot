@@ -18,18 +18,18 @@ test('LLBot lock is a reproducible stable release descriptor', () => {
   assert.match(lock.tag, /^v[0-9]+\.[0-9]+\.[0-9]+$/)
   assert.match(lock.sha256, /^[0-9a-f]{64}$/)
   assert.equal(parseLock(lockText(lock)).sha256, lock.sha256)
-  assert.ok(compareTags('v9.0.14', lock.tag) > 0)
+  assert.ok(compareTags('v9.1.2', lock.tag) > 0)
 })
 
 test('LLBot release verification rejects untrusted assets and prereleases', () => {
   const digest = 'a'.repeat(64)
   const release = {
-    tag_name: 'v9.0.14',
+    tag_name: 'v9.1.2',
     draft: false,
     prerelease: false,
-    assets: [{ name: 'LuckyLillia.zip', browser_download_url: 'https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.0.14/LuckyLillia.zip', digest: 'sha256:' + digest }]
+    assets: [{ name: 'LuckyLillia.zip', browser_download_url: 'https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/download/v9.1.2/LuckyLillia.zip', digest: 'sha256:' + digest }]
   }
-  assert.equal(verifiedRelease(release, digest).tag, 'v9.0.14')
+  assert.equal(verifiedRelease(release, digest).tag, 'v9.1.2')
   assert.equal(releaseAsset(release).expectedUrl, release.assets[0].browser_download_url)
   assert.throws(() => releaseAsset({ ...release, assets: [{ ...release.assets[0], browser_download_url: 'https://attacker.invalid/file.zip' }] }), /trusted/)
   assert.throws(() => verifiedRelease({ ...release, prerelease: true }, digest), /not stable/)
@@ -37,7 +37,7 @@ test('LLBot release verification rejects untrusted assets and prereleases', () =
 })
 
 test('LLBot candidates and alert emails carry stable identifiers', () => {
-  assert.equal(candidateBranch('v9.0.14'), 'sync/llbot-v9.0.14')
+  assert.equal(candidateBranch('v9.1.2'), 'sync/llbot-v9.1.2')
   assert.throws(() => candidateBranch('latest'), /Invalid/)
   const email = buildEmail({ repository: 'gfriendyelin/ga-onebot', runId: '42', lane: 'conflict', inspect: 'success', verify: 'skipped', propose: 'skipped', head: 'a'.repeat(40), pr: '' })
   assert.match(email.subject, /conflict/)

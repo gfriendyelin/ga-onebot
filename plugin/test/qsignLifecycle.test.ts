@@ -31,7 +31,7 @@ afterEach(async () => { for (const app of apps.splice(0)) await app.dispose(); R
 describe('QSign configuration in the real host lifecycle', () => {
   it('keeps the current Native instance after saving QSign and reports a process restart', async () => {
     const ctx = await host()
-    const entry = await ctx.plugin(NTProtocol)
+    const entry = ctx.plugin(NTProtocol)
     await vi.waitFor(() => expect(state.starts).toBe(1))
     const current = ctx.reflect._getImpl('qqProtocol')
     await entry.update({ mode: 'direct', protocol: 'linux', sign: qsign })
@@ -45,7 +45,7 @@ describe('QSign configuration in the real host lifecycle', () => {
 
   it('keeps the current QSign identity and secret when credentials change, and can cancel the change', async () => {
     const ctx = await host()
-    const entry = await ctx.plugin(NTProtocol, { sign: qsign })
+    const entry = ctx.plugin(NTProtocol, { sign: qsign })
     await vi.waitFor(() => expect(state.starts).toBe(1))
     const selected = getSigningSelection()
     await entry.update({ sign: { ...qsign, qsign: { ...qsign.qsign, apiKey: 'new-fixture-key' } } })
@@ -58,7 +58,7 @@ describe('QSign configuration in the real host lifecycle', () => {
 
   it('releases the mount owner after disposal and permits the same frozen configuration to remount', async () => {
     const ctx = await host()
-    const entry = await ctx.plugin(NTProtocol, { sign: qsign })
+    const entry = ctx.plugin(NTProtocol, { sign: qsign })
     await vi.waitFor(() => expect(state.starts).toBe(1))
     await entry.dispose()
     expect(state.stops).toBe(1)
