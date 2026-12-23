@@ -2,7 +2,7 @@
 
 ## 启动与选择
 
-LLBot 9.0.13 → NTQQ 插件 `apply` → `normalizeSigningSelection` → `mountSigningSelection` → `DirectQQProtocol` → `DirectProtocolClient`。配置有效期覆盖进程，活动插件只有一个所有者。保存新配置后标记待重启。后端错误不会触发跨后端回退。
+LLBot 9.1.1 → NTQQ 插件 `apply` → `normalizeSigningSelection` → `mountSigningSelection` → `DirectQQProtocol` → `DirectProtocolClient`。配置有效期覆盖进程，活动插件只有一个所有者。保存新配置后标记待重启。后端错误不会触发跨后端回退。
 
 | 环节 | Native | QSign |
 | --- | --- | --- |
