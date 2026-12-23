@@ -25,7 +25,7 @@ import { NTQQBot } from './bot'
 export const name = 'ntqq-universal'
 // Account capabilities and legacy internal calls are independent of protocol adapter lifecycles.
 export const inject = [
-  'bots', 'app', 'store', 'config', 'timer', 'qqProtocol',
+  'bots', 'app', 'store', 'config', 'std:timer', 'qqProtocol',
   'ntMsgApi', 'ntFileApi', 'ntFriendApi', 'ntGroupApi', 'ntUserApi', 'ntWebApi', 'ntSystemApi',
 ]
 
