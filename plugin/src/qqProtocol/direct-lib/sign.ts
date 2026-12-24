@@ -10,7 +10,7 @@ import { getMobileDevice } from './mobile/device'
 import { getWindowsQimei } from './windowsDevice'
 import { getNativeAddon } from '../../native'
 import type { SignLog } from '../../native/sign-types'
-import { nativeRelay, nativeWasInitialized } from '../../native/relay'
+import { nativeRelay, nativeRelayState, nativeWasInitialized } from '../../native/relay'
 import { createNativeSignBackend } from './signing/native-backend'
 import { createSigningRuntime } from './signing/runtime'
 import type { NativeSignSetupOptions, SignResult, SigningStatus } from './signing/types'
@@ -75,6 +75,8 @@ async function setupNativeSign(opts: NativeSignSetupOptions): Promise<void> {
     )
     const initMs = roundMs(performance.now() - tInit0)
     relay.initialized = true
+    relay.authToken = opts.authToken
+    if (opts.uin && opts.uin > 0) relay.uin = opts.uin
     inited = true
     const totalMs = roundMs(performance.now() - startedAt)
     const cpu = process.cpuUsage(cpuStart)
@@ -119,7 +121,12 @@ function defaultLogger(log: SignLog): void {
 
 export async function updateAuthToken(authToken: string): Promise<void> {
   const native = getNativeAddon()
-  if (inited || nativeWasInitialized(native)) await native.setAuthToken(authToken)
+  if (!inited && !nativeWasInitialized(native)) return
+  const state = nativeRelayState(native)
+  // Updating unchanged credentials aborts in-flight native signing requests.
+  if (state?.authToken === authToken) return
+  await native.setAuthToken(authToken)
+  if (state) state.authToken = authToken
 }
 
 export async function preflightSign(
