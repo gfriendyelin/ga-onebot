@@ -52,7 +52,13 @@ node --test test/*.test.mjs
 
 ## LLBot 稳定版检查
 
-`.github/workflows/llbot-release.yml` 每天查询 LuckyLilliaBot 的最新正式 Release，排除草稿和预发布版本，下载 `LuckyLillia.zip` 并计算 SHA-256。版本、资源名和摘要写入 `llbot.lock`，Dockerfile 只从锁文件构建，避免 `latest` 漂移。发现新版本时先使用更新后的锁文件运行仓库测试、Compose 校验、Docker 构建和容器烟测。全部通过后才创建仅更新锁文件的草稿 PR，预检结果保留在创建 PR 的 Actions 运行中。审核合并后由主分支 Docker 工作流发布镜像，并添加 `llbot-v<版本号>` 标签。稳定版检查不会修改 LLBot 上游仓库。
+[LLBot 稳定版检查](../../.github/workflows/llbot-release.yml) 每天查询 LuckyLilliaBot 的最新正式 Release，排除草稿和预发布版本，下载 `LuckyLillia.zip` 并校验 SHA-256。只接受比当前锁更新的版本。同一版本的摘要发生变化时停止并报错。
+
+1. 只读作业用候选 `llbot.lock` 运行仓库测试、Compose 校验、Docker 构建和容器烟测，并记录对应的 Git 文件树。
+2. 预检通过后，发布作业从同一份 main 重新生成锁文件，核对上游版本、摘要和文件树。仅当变更只有 `llbot.lock` 时才推送候选分支。默认只合并本次新建的机器人 PR。合并前复核来源、目标、提交、文件数和 GitHub 合并状态，按已验证的头提交执行 squash。遇到分支变动、平台保护或审核要求时停止，保留 PR 供排查。已有 PR 不会重复创建或自动重开。
+3. 合并后显式启动 [Docker 工作流](../../.github/workflows/docker.yml)，发布 `llbot-v<版本号>` 等镜像标签。如果合并成功但发布未启动，可在 Actions 中选择 Docker，对 main 手动运行一次。
+
+将仓库变量 `LLBOT_AUTO_MERGE` 设为 `false` 可改回草稿 PR。这个开关独立于 NTQQ 的 `UPSTREAM_AUTO_MERGE`。LLBot 作业不修改插件、`upstream.lock` 或上游仓库。
 
 ## 异常邮件
 
