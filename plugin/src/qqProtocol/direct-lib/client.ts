@@ -966,12 +966,24 @@ export class DirectProtocolClient extends EventEmitter {
     const num = Number(uin)
     if (!Number.isFinite(num) || num <= 0) throw new Error(`无效 QQ 号: ${uin}`)
     await this.ensureSignSetup()
+    await this.syncNativeUin(num)
+    this.config.uin = num
+    this.outerUinOverride = uin
+  }
+
+  /** Ensure native sign client binds the restored session's UIN (e.g. quick-login after an unbound QR init). */
+  async syncSessionUin(uin: string): Promise<void> {
+    const num = Number(uin)
+    if (!Number.isFinite(num) || num <= 0 || !this.signSetupDone) return
+    await this.syncNativeUin(num)
+    this.config.uin = num
+  }
+
+  private async syncNativeUin(num: number): Promise<void> {
     const proxy = getNativeAddon()
     if (typeof proxy.setUin === 'function') {
       await proxy.setUin(num)
     }
-    this.config.uin = num
-    this.outerUinOverride = uin
   }
 
   /** Run mobile `SsoKeyExchange` (P-256 ECDH -> 32B session_key + ticket). */

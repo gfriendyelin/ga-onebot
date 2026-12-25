@@ -949,14 +949,16 @@ export class DirectQQProtocol extends QQProtocolBase {
     let lastErr: unknown = null
     try {
       do {
+        const currentToken = authToken
         this.directPendingToken = ''
         try {
           lastErr = null
-          await this.doInitDirectClient(authToken)
+          await this.doInitDirectClient(currentToken)
         } catch (e) {
           lastErr = e
         }
         authToken = this.directPendingToken
+        if (this.selfInfo.online && authToken === currentToken && (!this.runtimeUinOverride || this.runtimeUinOverride === this.selfInfo.uin)) break
       } while (authToken)
     } finally {
       this.directInitInFlight = false
@@ -1091,6 +1093,10 @@ export class DirectQQProtocol extends QQProtocolBase {
       const qsignSession = this.qsignSelected ? persistedToSessionInfo(persisted, this.sessionScope()) : undefined
       if (qsignSession) this.directClient.setSession(qsignSession)
       if (!this.directClient.isConnected) await this.directClient.connect()
+      if (this.initToken !== myToken) return
+      await this.directClient.syncSessionUin(persisted.uin).catch((e) => {
+        this.logger.warn('[Sign] syncSessionUin failed:', (e as Error).message)
+      })
       if (this.initToken !== myToken) return
       await this.directClient.acquirePreLoginToken()
       if (this.initToken !== myToken) return
