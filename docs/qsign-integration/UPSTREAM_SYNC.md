@@ -58,6 +58,8 @@ node --test test/*.test.mjs
 2. 预检通过后，发布作业从同一份 main 重新生成锁文件，核对上游版本、摘要和文件树。仅当变更只有 `llbot.lock` 时才推送候选分支。默认只合并本次新建的机器人 PR。合并前复核来源、目标、提交、文件数和 GitHub 合并状态，按已验证的头提交执行 squash。遇到分支变动、平台保护或审核要求时停止，保留 PR 供排查。已有 PR 不会重复创建或自动重开。
 3. 合并后显式启动 [Docker 工作流](../../.github/workflows/docker.yml)，发布 `llbot-v<版本号>` 等镜像标签。如果合并成功但发布未启动，可在 Actions 中选择 Docker，对 main 手动运行一次。
 
+GitHub 要求人工批准由 `GITHUB_TOKEN` 创建的 PR 所触发的工作流。为避免重复运行同一套测试，只有通过预检、文件树一致且仅修改 `llbot.lock` 的自动更新会在候选提交中写入 `[skip ci]`。PR 和主分支的 squash 提交均链接到预检记录。主分支提交不含该标记，Docker 发布仍会重新测试。草稿、人工提交和 NTQQ 插件的检查规则保持不变。若分支保护要求单独的 PR 检查，自动合并会停止。此时可在候选分支追加不含该标记的提交，待检查通过后人工审核合并。
+
 将仓库变量 `LLBOT_AUTO_MERGE` 设为 `false` 可改回草稿 PR。这个开关独立于 NTQQ 的 `UPSTREAM_AUTO_MERGE`。LLBot 作业不修改插件、`upstream.lock` 或上游仓库。
 
 ## 异常邮件
