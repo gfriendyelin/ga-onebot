@@ -27,7 +27,7 @@ function fixture(t) {
     browser_download_url: 'https://github.com/' + DEFAULT_REPOSITORY + '/releases/download/' + tag + '/' + DEFAULT_ASSET,
   }] }
   const state = { env, pr, release, matches: [], main: base, local: base, branch: '', staged: 'llbot.lock',
-    waitCount: 0, pushes: [], creates: [], merges: [], result: { merged: true, sha: 'f'.repeat(40) } }
+    waitCount: 0, commits: [], pushes: [], creates: [], merges: [], result: { merged: true, sha: 'f'.repeat(40) } }
   const call = (cmd, args) => {
     if (cmd === 'git') {
       while (args[0] === '-c') args = args.slice(2)
@@ -37,7 +37,7 @@ function fixture(t) {
       if (args[0] === 'switch' || args[0] === 'add') return ''
       if (args[0] === 'diff') { assert.ok(args.includes('--cached')); return state.staged }
       if (args[0] === 'write-tree') return tree
-      if (args[0] === 'commit') { state.local = head; return '' }
+      if (args[0] === 'commit') { state.commits.push(args); state.local = head; return '' }
       if (args[0] === 'push') { state.pushes.push(args); return '' }
     }
     if (cmd === 'gh' && args[0] === 'api') {
@@ -72,11 +72,23 @@ test('only a new, verified bot PR is squash-merged with the tested head', async 
   assert.equal(s.output(), 'pr=7\nmerged=true\n')
 })
 
+test('only the preflighted automatic branch suppresses duplicate PR runs, never the main commit', async t => {
+  const s = fixture(t)
+  await s.run()
+  assert.equal(s.commits.length, 1)
+  assert.match(s.commits[0].join(' '), /\[skip ci\]/)
+  assert.doesNotMatch(s.creates[0].join(' '), /\[skip ci\]/)
+  assert.ok(s.merges[0].includes('commit_title=chore: update LLBot to ' + tag + ' (#7)'))
+  assert.ok(s.merges[0].includes('commit_message=Verified by https://github.com/' + repo + '/actions/runs/42'))
+  assert.doesNotMatch(s.merges[0].join(' '), /\[skip ci\]/)
+})
+
 test('opt-out preserves draft review, and existing PRs are never merged or reopened', async t => {
   const manual = fixture(t)
   manual.env.LLBOT_AUTO_MERGE = 'false'
   await manual.run()
   assert.ok(manual.creates[0].includes('draft=true'))
+  assert.doesNotMatch(manual.commits[0].join(' '), /\[skip ci\]/)
   assert.deepEqual(manual.merges, [])
   assert.equal(manual.output(), 'pr=7\n')
   for (const status of ['open', 'closed']) {
@@ -84,7 +96,7 @@ test('opt-out preserves draft review, and existing PRs are never merged or reope
     s.matches.push({ ...s.pr, state: status })
     if (status === 'open') await s.run()
     else await assert.rejects(s.run(), /closed without merging/)
-    assert.deepEqual([s.pushes, s.creates, s.merges], [[], [], []])
+    assert.deepEqual([s.commits, s.pushes, s.creates, s.merges], [[], [], [], []])
   }
 })
 
@@ -106,6 +118,7 @@ test('untrusted context, stale releases, orphan branches and additional files st
     change(s)
     await assert.rejects(s.run(), reason)
     assert.deepEqual([s.pushes, s.creates, s.merges], [[], [], []])
+    if (s.main === base) assert.deepEqual(s.commits, [])
   }
 })
 

@@ -66,8 +66,13 @@ export async function publishLLBot({
   if (git('diff', '--cached', '--name-only') !== 'llbot.lock' || git('write-tree') !== tree) {
     throw new Error('Only the tested llbot.lock change may be published')
   }
+  const title = 'chore: update LLBot to ' + tag
+  const url = 'https://github.com/' + repo
+  const preflight = url + '/actions/runs/' + env.GITHUB_RUN_ID
+  // GITHUB_TOKEN-created PR runs require a human to start them. Only the exact
+  // lock-only tree tested by release can omit this duplicate on the bot branch.
   git('-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-    'commit', '-m', 'chore: update LLBot to ' + tag)
+    'commit', '-m', title, ...(auto ? ['-m', '[skip ci]'] : []))
   const head = git('rev-parse', 'HEAD')
   if (!revision.test(head) || git('rev-parse', 'HEAD^') !== base || git('rev-parse', 'HEAD^{tree}') !== tree) {
     throw new Error('Candidate commit differs from preflight')
@@ -75,12 +80,11 @@ export async function publishLLBot({
   if (api('git/ref/heads/main').object.sha !== base) throw new Error('Remote main moved. Rerun the check.')
   git('push', 'origin', 'HEAD:refs/heads/' + branch)
 
-  const url = 'https://github.com/' + repo
   const body = '[LLBot 版本锁](' + url + '/blob/' + head + '/llbot.lock) · ' +
-    '[预检结果](' + url + '/actions/runs/' + env.GITHUB_RUN_ID + ')\n\n' +
+    '[预检结果](' + preflight + ')\n\n' +
     '仅更新 LLBot 正式版和 SHA-256。仓库测试、Compose 校验、Docker 构建和容器烟测已通过。' +
-    (auto ? '工作流将复核提交并按仓库规则合并。' : '已关闭 LLBot 自动合并，请人工审核。')
-  const created = api('pulls', '--method', 'POST', '-f', 'title=chore: update LLBot to ' + tag,
+    (auto ? '候选提交不重复触发 PR 测试。工作流将复核提交并按仓库规则合并。' : '已关闭 LLBot 自动合并，请人工审核。')
+  const created = api('pulls', '--method', 'POST', '-f', 'title=' + title,
     '-f', 'head=' + branch, '-f', 'base=main', '-f', 'body=' + body, '-F', 'draft=' + String(!auto))
   if (!Number.isSafeInteger(created.number) || created.number < 1) throw new Error('Invalid LLBot PR response')
   note(created.html_url)
@@ -99,7 +103,9 @@ export async function publishLLBot({
     }
     if (!safeToMerge(pr, repo, head, base, branch) || pr.changed_files !== 1 || pr.commits !== 1) break
     if (api('git/ref/heads/main').object.sha !== base) break
-    const result = api(path + '/merge', '--method', 'PUT', '-f', 'merge_method=squash', '-f', 'sha=' + head)
+    // Keep the branch-only skip instruction out of the squash commit on main.
+    const result = api(path + '/merge', '--method', 'PUT', '-f', 'merge_method=squash', '-f', 'sha=' + head,
+      '-f', 'commit_title=' + title + ' (#' + created.number + ')', '-f', 'commit_message=Verified by ' + preflight)
     if (!result.merged || !revision.test(result.sha)) throw new Error('GitHub declined the LLBot merge')
     note('LLBot ' + tag + ' 已合并。' + result.sha)
     output('merged=true')
