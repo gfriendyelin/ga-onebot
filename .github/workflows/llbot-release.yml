@@ -6,8 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: llbot-stable-release
@@ -21,6 +20,8 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       changed: ${{ steps.release.outputs.changed }}
+      sha256: ${{ steps.release.outputs.sha256 }}
+      tree: ${{ steps.candidate.outputs.tree }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -28,6 +29,12 @@ jobs:
       - name: Check the latest stable LLBot release and verify its asset
         id: release
         run: node scripts/check-llbot-release.mjs --write-lock
+      - name: Record the exact source tree for the preflight
+        id: candidate
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          git add -- llbot.lock
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
       - name: Run repository tests for the locked candidate
         if: steps.release.outputs.changed == 'true'
         run: node --test test/*.test.mjs
@@ -36,24 +43,55 @@ jobs:
         run: QSIGN_BASE_URL=http://127.0.0.1:18080 docker compose config --quiet
       - name: Build and smoke-test candidate image
         if: steps.release.outputs.changed == 'true'
-        run: |
-          docker build --pull --platform linux/amd64 --build-arg REVISION="llbot-${{ steps.release.outputs.tag }}" -t ga-llbot-candidate:local .
-          sh docker/smoke.sh ga-llbot-candidate:local
-      - name: Configure GitHub CLI credentials for candidate branch
-        if: steps.release.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh auth setup-git
-      - name: Create a draft candidate PR
-        if: steps.release.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
           LLBOT_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git diff --exit-code
+          docker build --pull --platform linux/amd64 --build-arg REVISION="llbot-$LLBOT_TAG" -t ga-llbot-candidate:local .
+          sh docker/smoke.sh ga-llbot-candidate:local
+
+  publish:
+    needs: release
+    if: needs.release.result == 'success' && needs.release.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.publish.outputs.pr }}
+      merged: ${{ steps.publish.outputs.merged }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish the verified lock and merge eligible LLBot updates
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LLBOT_TAG: ${{ needs.release.outputs.tag }}
+          LLBOT_SHA256: ${{ needs.release.outputs.sha256 }}
+          LLBOT_TREE: ${{ needs.release.outputs.tree }}
+          LLBOT_AUTO_MERGE: ${{ vars.LLBOT_AUTO_MERGE != 'false' }}
         run: node scripts/publish-llbot-candidate.mjs
 
+  # Merges made with GITHUB_TOKEN do not trigger the Docker push workflow.
+  docker:
+    needs: publish
+    if: needs.publish.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the existing Docker release on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/docker.yml/dispatches" -f ref=main
+
   notify:
-    needs: release
-    if: always() && needs.release.result == 'failure'
+    needs: [release, publish, docker]
+    if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -83,10 +121,11 @@ jobs:
         id: key
         env:
           TAG: ${{ needs.release.outputs.tag }}
+          RESULTS: ${{ needs.release.result }}-${{ needs.publish.result }}-${{ needs.docker.result }}
         run: |
           target="$TAG"
           [ -n "$target" ] || target="run-$GITHUB_RUN_ID"
-          echo "key=llbot-alert-$target-$GITHUB_SHA-${{ needs.release.result }}" >> "$GITHUB_OUTPUT"
+          echo "key=llbot-alert-$target-$GITHUB_SHA-$RESULTS" >> "$GITHUB_OUTPUT"
       - name: Check duplicate notification
         if: steps.config.outputs.configured == 'true'
         id: alert-cache
@@ -100,14 +139,14 @@ jobs:
         id: mail
         continue-on-error: true
         env:
-          ALERT_SYSTEM: LLBot 稳定版构建
-          ALERT_LANE: release-workflow-failure
+          ALERT_SYSTEM: LLBot 稳定版更新
+          ALERT_LANE: ${{ needs.docker.result == 'failure' && 'docker-dispatch-failure' || 'release-workflow-failure' }}
           ALERT_INSPECT_RESULT: ${{ needs.release.result }}
-          ALERT_VERIFY_RESULT: skipped
-          ALERT_PROPOSE_RESULT: skipped
-          ALERT_MERGE_RESULT: skipped
+          ALERT_VERIFY_RESULT: ${{ needs.release.result }}
+          ALERT_PROPOSE_RESULT: ${{ needs.publish.result }}
+          ALERT_MERGE_RESULT: ${{ needs.publish.outputs.merged == 'true' && 'success' || needs.publish.result == 'failure' && 'failure' || 'skipped' }}
           ALERT_UPSTREAM_HEAD: ${{ needs.release.outputs.tag }}
-          ALERT_PR: ''
+          ALERT_PR: ${{ needs.publish.outputs.pr }}
           ALERT_TARGET_URL: https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/${{ needs.release.outputs.tag }}
           ALERT_TARGET_LABEL: LLBot Release
           ALERT_SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}

@@ -17,8 +17,22 @@ test('LLBot lock is a reproducible stable release descriptor', () => {
   assert.equal(lock.asset, 'LuckyLillia.zip')
   assert.match(lock.tag, /^v[0-9]+\.[0-9]+\.[0-9]+$/)
   assert.match(lock.sha256, /^[0-9a-f]{64}$/)
-  assert.equal(parseLock(lockText(lock)).sha256, lock.sha256)
-  assert.ok(compareTags('v9.1.2', lock.tag) > 0)
+  assert.deepEqual(parseLock(lockText(lock)), lock)
+})
+
+test('LLBot versions are ordered numerically, independently of the installed release', () => {
+  for (const [older, newer] of [
+    ['v9.1.1', 'v9.1.2'],
+    ['v9.1.1', 'v9.2.1'],
+    ['v9.2.9', 'v9.2.10'],
+    ['v9.9.9', 'v9.10.0'],
+    ['v9.10.0', 'v10.0.0'],
+  ]) {
+    assert.ok(compareTags(newer, older) > 0)
+    assert.ok(compareTags(older, newer) < 0)
+    assert.equal(compareTags(newer, newer), 0)
+  }
+  assert.throws(() => compareTags('v9.2.1-rc.1', 'v9.2.0'), /Stable LLBot tags/)
 })
 
 test('LLBot release verification rejects untrusted assets and prereleases', () => {
@@ -31,6 +45,8 @@ test('LLBot release verification rejects untrusted assets and prereleases', () =
   }
   assert.equal(verifiedRelease(release, digest).tag, 'v9.1.2')
   assert.equal(releaseAsset(release).expectedUrl, release.assets[0].browser_download_url)
+  assert.throws(() => verifiedRelease({ ...release, draft: true }, digest), /not stable/)
+  assert.throws(() => verifiedRelease(release, 'b'.repeat(64)), /differs from GitHub digest/)
   assert.throws(() => releaseAsset({ ...release, assets: [{ ...release.assets[0], browser_download_url: 'https://attacker.invalid/file.zip' }] }), /trusted/)
   assert.throws(() => verifiedRelease({ ...release, prerelease: true }, digest), /not stable/)
   assert.throws(() => verifiedRelease({ ...release, assets: [{ ...release.assets[0], browser_download_url: 'https://example.invalid/LuckyLillia.zip' }] }, digest), /trusted/)
