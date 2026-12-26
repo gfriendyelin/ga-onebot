@@ -115,11 +115,12 @@ export async function apply(ctx: Context, config: NTProtocolConfig) {
       // Optional upstream Harness service follows the same per-login lifecycle.
       own.plugin(NTHarnessTools)
     })
-  })
 
-  const handleOnline = () => {
-    const { uin } = ctx.get('qqProtocol')!.selfInfo
-    console.log(`
+    const protocol = ctx.qqProtocol
+    const handleOnline = () => {
+      const { online, uin, uid } = protocol.selfInfo
+      if (!online || !uin || !uid) return
+      console.log(`
   _                _            _     _ _ _ _
  | |    _   _  ___| | ___   _  | |   (_) | (_) __ _
  | |   | | | |/ __| |/ / | | | | |   | | | | |/ _\` |
@@ -128,12 +129,16 @@ export async function apply(ctx: Context, config: NTProtocolConfig) {
                         |___/
                                         UIN: ${uin}
 `)
-    const instance = currentInstance().name
-    if (uin !== instance && existsSync(configPaths.instance(uin))) {
-      logger.info(`QQ ${uin} 有自己的实例 ${uin}，这次用的是实例 ${instance}；要用那份配置请以 --instance ${uin} 启动`)
+      const instance = currentInstance().name
+      if (uin !== instance && existsSync(configPaths.instance(uin))) {
+        logger.info(`QQ ${uin} 有自己的实例 ${uin}，这次用的是实例 ${instance}；要用那份配置请以 --instance ${uin} 启动`)
+      }
     }
-  }
-  ctx.on('qq/online', handleOnline)
+    ctx.on('qq/online', handleOnline)
+    // A saved session may have emitted qq/online while the protocol was starting.
+    handleOnline()
+  })
+
   ctx.on('protocol/disconnect', () => {
     logger.info('协议层断开，等待重连…')
   })

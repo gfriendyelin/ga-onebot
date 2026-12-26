@@ -1,4 +1,5 @@
 import { Context, Service } from 'cordis'
+import { Status } from '@satorijs/protocol'
 import { createTestApp } from '@luckylillia-dev/plugin-sdk/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as NTProtocol from '../src/index'
@@ -9,10 +10,19 @@ vi.mock('../src/qqProtocol', async () => {
   const { Service } = await import('cordis')
   class FakeProtocol extends Service {
     selfInfo = { uin: '', uid: '', nick: '', online: false }
-    constructor(ctx: Context) { super(ctx, 'qqProtocol') }
+    constructor(ctx: Context, readonly config: { autoLoginUin?: string } = {}) { super(ctx, 'qqProtocol') }
     onDisconnect() { return 'test' }
     offDisconnect() {}
-    async [Service.init]() { state.starts++; return () => { state.stops++ } }
+    async [Service.init]() {
+      state.starts++
+      const uin = this.config.autoLoginUin
+      if (uin) {
+        // A saved session can finish logging in before Cordis exposes qqProtocol.
+        Object.assign(this.selfInfo, { uin, uid: 'u_' + uin, online: true })
+        await this.ctx.parallel('qq/online')
+      }
+      return () => { state.stops++ }
+    }
   }
   return { DirectQQProtocolClient: FakeProtocol, NativeQQProtocolClient: FakeProtocol }
 })
@@ -29,6 +39,37 @@ beforeEach(() => { Reflect.deleteProperty(globalThis, registryKey); state.starts
 afterEach(async () => { for (const app of apps.splice(0)) await app.dispose(); Reflect.deleteProperty(globalThis, registryKey) })
 
 describe('QSign configuration in the real host lifecycle', () => {
+  it('announces an early automatic login and each reconnect once, and removes the listener on unload', async () => {
+    // Match the host context used by the SQLite driver in the login lifecycle tests.
+    const ctx = (await host()).extend({ baseUrl: undefined })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const banners = () => log.mock.calls.filter(([text]) => String(text).includes('UIN: 10001'))
+    try {
+      const entry = ctx.plugin(NTProtocol, { sign: qsign, autoLoginUin: '10001' })
+      await entry
+      await vi.waitFor(() => expect(ctx.bots.get('ntqq:10001')?.status).toBe(Status.ONLINE), { timeout: 3000 })
+      expect(banners()).toHaveLength(1)
+      const self = ctx.get('qqProtocol')!.selfInfo
+      self.online = false
+      await ctx.parallel('protocol/disconnect')
+      expect(ctx.bots.get('ntqq:10001')?.status).toBe(Status.OFFLINE)
+      self.online = true
+      await ctx.parallel('qq/online')
+      expect(ctx.bots.get('ntqq:10001')?.status).toBe(Status.ONLINE)
+      expect(banners()).toHaveLength(2)
+      await entry.dispose()
+      expect(ctx.get('qqProtocol')).toBeUndefined()
+      await ctx.parallel('qq/online')
+      expect(banners()).toHaveLength(2)
+      await ctx.plugin(NTProtocol, { sign: qsign, autoLoginUin: '10001' })
+      await vi.waitFor(() => expect(ctx.bots.get('ntqq:10001')?.status).toBe(Status.ONLINE), { timeout: 3000 })
+      expect(banners()).toHaveLength(3)
+    } finally {
+      log.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('keeps the current Native instance after saving QSign and reports a process restart', async () => {
     const ctx = await host()
     const entry = ctx.plugin(NTProtocol)
