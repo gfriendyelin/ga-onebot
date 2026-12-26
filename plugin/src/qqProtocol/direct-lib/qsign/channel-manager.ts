@@ -7,9 +7,8 @@ import { keyCommands, reportCommand } from './types'
 import type { ChannelEvent } from './types'
 
 interface RecordEntry {
-  event?: ChannelEvent
-  fingerprint: string
-  state: 'deferred' | 'queued' | 'active' | 'done'
+  event: ChannelEvent
+  state: 'deferred' | 'queued' | 'active'
   deadline: number
 }
 
@@ -23,6 +22,9 @@ export function createChannelManager(options: {
 }) {
   const now = options.now ?? monotonicNow
   const records = new Map<number, RecordEntry>()
+  // In arrival order: all pending IDs plus the most recent completed IDs.
+  const fingerprints = new Map<number, string>()
+  let retiredThrough = 0
   const waiters = new Set<() => void>()
   const controller = new AbortController()
   let authenticated = options.authenticated
@@ -31,7 +33,6 @@ export function createChannelManager(options: {
   let stopped = false
   let fatal: SigningError | undefined
   let barrierDeadline = Infinity
-  const pending = () => [...records.values()].filter(record => record.state !== 'done').length
   const notify = () => { for (const waiter of [...waiters]) waiter() }
   const stop = (error: SigningError) => {
     if (stopped) return
@@ -47,26 +48,44 @@ export function createChannelManager(options: {
 
   function enqueue(events: readonly ChannelEvent[]) {
     guard()
-    const batch = new Map<number, RecordEntry>()
+    const batch = new Map<number, { event: ChannelEvent; fingerprint: string }>()
     const deferred = !settling && !authenticated && events.some(event => keyCommands.has(event.command))
     for (const event of events) {
       const fingerprint = createHash('sha256').update(event.command).update('\0').update(event.body).digest('hex')
-      const existing = batch.get(event.id) ?? records.get(event.id)
-      if (existing) {
-        if (existing.fingerprint !== fingerprint) throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel identifier conflict', 'operator-recovery')
+      const existing = batch.get(event.id)?.fingerprint ?? fingerprints.get(event.id)
+      if (existing !== undefined) {
+        if (existing !== fingerprint) throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel identifier conflict', 'operator-recovery')
         continue
       }
-      batch.set(event.id, { event: { ...event, body: Buffer.from(event.body) }, fingerprint, state: deferred ? 'deferred' : 'queued', deadline: deferred ? Infinity : Math.min(now() + limits.channelTimeoutMs, barrierDeadline) })
+      // Public IDs increase within a QSign server process. An ID older than
+      // the retained history can no longer be checked for a safe duplicate.
+      if (event.id <= retiredThrough) throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel identifier outside replay window', 'operator-recovery')
+      batch.set(event.id, { event, fingerprint })
     }
-    if (pending() + batch.size > limits.channelPending || records.size + batch.size > limits.channelHistory) {
+    if (records.size + batch.size > limits.channelPending) {
       throw new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign channel capacity exceeded', 'operator-recovery')
     }
-    for (const [id, record] of batch) records.set(id, record)
+    for (const [id, { event, fingerprint }] of batch) {
+      records.set(id, { event: { ...event, body: Buffer.from(event.body) }, state: deferred ? 'deferred' : 'queued', deadline: deferred ? Infinity : Math.min(now() + limits.channelTimeoutMs, barrierDeadline) })
+      fingerprints.set(id, fingerprint)
+    }
     queueMicrotask(pump)
   }
 
+  function rememberCompletion(id: number) {
+    records.delete(id)
+    if (fingerprints.size - records.size <= limits.channelHistory) return
+    // Replies can finish out of order. Never evict a pending fingerprint.
+    for (const oldest of fingerprints.keys()) {
+      if (records.has(oldest)) continue
+      fingerprints.delete(oldest)
+      retiredThrough = Math.max(retiredThrough, oldest)
+      break
+    }
+  }
+
   async function execute(record: RecordEntry) {
-    const event = record.event!
+    const event = record.event
     let response: Buffer | null = null
     let failed = false
     let failureCode = 'INVALID_RESPONSE'
@@ -94,8 +113,7 @@ export function createChannelManager(options: {
       const completionDeadline = failed ? Math.min(now() + limits.channelTimeoutMs, barrierDeadline) : deadline
       const next = await options.complete(event, response, completionDeadline, controller.signal)
       guard()
-      record.state = 'done'
-      record.event = undefined
+      rememberCompletion(event.id)
       if (failed) throw new SigningError('CHANNEL_FAILED', `QSign channel exchange failed (${known ? event.command : 'unknown-command'}/${failureCode})`, 'operator-recovery', { operation: failureCode })
       enqueue(next)
     } catch (error) {
@@ -120,7 +138,7 @@ export function createChannelManager(options: {
   }
 
   return {
-    get pending() { return pending() },
+    get pending() { return records.size },
     get deferred() { return [...records.values()].filter(record => record.state === 'deferred').length },
     enqueue,
     prepareShutdown(deadline: number) {
@@ -149,7 +167,7 @@ export function createChannelManager(options: {
       try {
         await bounded(signal => new Promise<void>((resolve, reject) => {
           const finish = () => {
-            if (!stopped && pending() && !signal.aborted) return
+            if (!stopped && records.size && !signal.aborted) return
             waiters.delete(finish)
             signal.removeEventListener('abort', finish)
             if (fatal) reject(fatal)

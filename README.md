@@ -132,6 +132,7 @@ docker logs --tail 100 -f ga-onebot
 | 实例和配置 | `default`，插件配置位于数据目录下的 `instances/default/plugins.json`。 |
 | 签名后端和版本 | `qsign`，默认 runtime 为 `linux-3.2.36-55173`，由 `sign.qsign.profile` 派生。 |
 | QSign 请求超时 | `10000` 毫秒，插件字段为 `sign.qsign.requestTimeoutMs`，范围为 1000 至 60000 毫秒。 |
+| QSign 在线轮询 | 每轮结束后等 15 秒。健康探测暂时不可用或确认轮询未发出时，保留连接等待下一轮。连续 5 轮失败且没有正在处理的请求或回调时，进入重连流程。 |
 | 意外断线重试 | 允许自动恢复时，依次等待 5、10、20、40 秒，以后每次最多等待 60 秒。 |
 | 容器重启和停机 | 示例命令与 Compose 均设置 `unless-stopped` 和 40 秒停机等待时间。 |
 | OneBot 接口 | 镜像预装 NTQQ 协议插件。上面的命令通过 `--plugin` 另行安装并启用 OneBot 11。适配器配置写入数据卷，请保护好卷和备份。 |

@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createQSignProvider } from '../../../src/qqProtocol/direct-lib/qsign'
-import { QSIGN_RUNTIME } from '../../../src/qqProtocol/direct-lib/qsign/config'
+import { limits, QSIGN_RUNTIME } from '../../../src/qqProtocol/direct-lib/qsign/config'
 import { establishCommand, reportCommand } from '../../../src/qqProtocol/direct-lib/qsign/types'
 import type { ChannelSendRequest, QSignProvider, QSignRequest } from '../../../src/qqProtocol/direct-lib/signing/types'
 
@@ -259,7 +259,83 @@ describe('QSign provider lifecycle', () => {
     expect(calls.filter(call => call.endpoint === '/channel/poll')).toHaveLength(2)
   })
 
-  it('suspends on an offline poll probe and waits for a healthy signer before resuming', async () => {
+  it('keeps the same connection across temporary health and poll connection failures, resetting the count on success', async () => {
+    vi.useFakeTimers()
+    let failedEndpoint = ''
+    const { init, provider, calls, reportError, sendChannel } = fixture(endpoint => {
+      if (endpoint === failedEndpoint) {
+        if (endpoint === '/healthz') return new Response('', { status: 503 })
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { syscall: 'connect', code: 'ECONNREFUSED' }) })
+      }
+      if (endpoint === '/healthz') return health
+      return { ok: true, requests: endpoint === '/channel/poll' && failedEndpoint === 'restored' ? [event(22)] : [] }
+    })
+    await init()
+    await provider.attachConnection(stamp, loggedIn)
+    await provider.beforeRegister(stamp, loggedIn)
+    provider.markOnline(stamp)
+    for (const endpoint of ['/healthz', '/channel/poll']) {
+      failedEndpoint = endpoint
+      const start = calls.length
+      await vi.advanceTimersByTimeAsync(limits.pollIntervalMs * (limits.pollFailureLimit - 1))
+      expect(provider.status()).toMatchObject({ phase: 'online', recoveryRequired: false, lastError: { code: 'HTTP_UNAVAILABLE' } })
+      expect(calls.slice(start).filter(c => c.endpoint === '/channel/poll')).toHaveLength(endpoint === '/healthz' ? 0 : limits.pollFailureLimit - 1)
+      failedEndpoint = 'restored'
+      await vi.advanceTimersByTimeAsync(limits.pollIntervalMs)
+      expect(provider.status().lastError).toBeUndefined()
+    }
+    expect(sendChannel).toHaveBeenCalledOnce()
+    expect(calls.filter(c => c.endpoint === '/channel/complete')).toHaveLength(1)
+    expect(calls.filter(c => c.endpoint === '/channel/session')).toHaveLength(1)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('does not interrupt a pending callback at the probe failure limit', async () => {
+    vi.useFakeTimers()
+    let offline = false
+    const gate = Promise.withResolvers<Buffer>()
+    const { init, provider, calls, sendChannel, reportError } = fixture(endpoint => {
+      if (endpoint === '/healthz') return offline ? new Response('', { status: 503 }) : health
+      return endpoint === '/sign' ? signed([event(23)]) : { ok: true, requests: [] }
+    })
+    await init()
+    await provider.attachConnection(stamp, loggedIn)
+    await provider.beforeRegister(stamp, loggedIn)
+    provider.markOnline(stamp)
+    offline = true
+    await vi.advanceTimersByTimeAsync(limits.pollIntervalMs * limits.pollFailureLimit - 1000)
+    sendChannel.mockReturnValueOnce(gate.promise)
+    await provider.sign(request({ purpose: 'business' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(provider.status()).toMatchObject({ phase: 'online', channelPending: 1, recoveryRequired: false })
+    offline = false
+    gate.resolve(Buffer.from('reply'))
+    await vi.advanceTimersByTimeAsync(limits.pollIntervalMs)
+    expect(calls.filter(c => c.endpoint === '/channel/complete')).toHaveLength(1)
+    expect(provider.status()).toMatchObject({ phase: 'online', channelPending: 0, recoveryRequired: false })
+    expect(provider.status().lastError).toBeUndefined()
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 502])('does not retry an online poll that returned HTTP %s', async status => {
+    vi.useFakeTimers()
+    let online = false
+    const { init, provider, calls, reportError } = fixture(endpoint => {
+      if (online && endpoint === '/channel/poll') return new Response('', { status })
+      return endpoint === '/healthz' ? health : { ok: true, requests: [] }
+    })
+    await init()
+    await provider.attachConnection(stamp, loggedIn)
+    await provider.beforeRegister(stamp, loggedIn)
+    provider.markOnline(stamp)
+    online = true
+    await vi.advanceTimersByTimeAsync(limits.pollIntervalMs * 2)
+    expect(provider.status()).toMatchObject({ phase: 'recovery-required', lastError: { details: { endpoint: '/channel/poll', httpStatus: status } } })
+    expect(calls.filter(c => c.endpoint === '/channel/poll')).toHaveLength(2)
+    expect(reportError).toHaveBeenCalledOnce()
+  })
+
+  it('suspends after consecutive offline probes and waits for a healthy signer before resuming', async () => {
     vi.useFakeTimers()
     let offline = false
     const { init, provider, calls, reportError, root } = fixture(endpoint => {
@@ -272,12 +348,12 @@ describe('QSign provider lifecycle', () => {
     provider.markOnline(stamp)
     offline = true
     const start = calls.length
-    await vi.advanceTimersByTimeAsync(15000)
+    await vi.advanceTimersByTimeAsync(limits.pollIntervalMs * limits.pollFailureLimit)
     expect(provider.status()).toMatchObject({ phase: 'suspended', recoveryRequired: false, lastError: { code: 'HTTP_UNAVAILABLE' } })
     expect(reportError).toHaveBeenCalledOnce()
     expect(readdirSync(root)).toHaveLength(2)
     await expect(provider.attachConnection({ connectionEpoch: 2, identityEpoch: 2 }, loggedIn)).rejects.toMatchObject({ code: 'HTTP_UNAVAILABLE' })
-    expect(calls.slice(start).map(c => c.endpoint)).toEqual(['/healthz', '/healthz'])
+    expect(calls.slice(start).map(c => c.endpoint)).toEqual(Array(limits.pollFailureLimit + 1).fill('/healthz'))
     offline = false
     const next = { connectionEpoch: 3, identityEpoch: 3 }
     await provider.attachConnection(next, loggedIn)
@@ -572,6 +648,23 @@ describe('QSign provider lifecycle', () => {
     expect(state.calls.filter(call => call.endpoint === '/channel/complete')).toHaveLength(1)
     expect(state.provider.status().phase).toBe('recovery-required')
     expect(JSON.stringify(state.provider.status())).not.toContain('fixture-secret')
+  })
+
+  it('leaves a missing worker during completion to managed recovery without replaying the callback', async () => {
+    const state = fixture(endpoint => {
+      if (endpoint === '/healthz') return health
+      if (endpoint === '/channel/session') return { ok: true, requests: [event(1, establishCommand)] }
+      if (endpoint === '/channel/complete') return Response.json({ error: 'session not found' }, { status: 404 })
+      return { ok: true, requests: [] }
+    })
+    await state.init()
+    await state.provider.attachConnection(stamp, identity)
+    await expect(state.provider.beforeRegister(registeredStamp, loggedIn)).rejects.toMatchObject({ code: 'REMOTE_STATE_UNCERTAIN' })
+    expect(state.provider.status()).toMatchObject({
+      phase: 'recovery-required', lastError: { details: { endpoint: '/channel/complete', httpStatus: 404 } },
+    })
+    expect(state.calls.map(c => c.endpoint)).toEqual(['/healthz', '/channel/session', '/channel/complete'])
+    expect(state.sendChannel).toHaveBeenCalledOnce()
   })
 
   it('refuses direct account changes and stale identity transitions', async () => {

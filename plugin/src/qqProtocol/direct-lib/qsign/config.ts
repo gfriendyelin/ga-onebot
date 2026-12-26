@@ -14,6 +14,7 @@ export const limits = Object.freeze({
   channelPending: 64,
   channelHistory: 4096,
   pollIntervalMs: 15000,
+  pollFailureLimit: 5,
   bodyBytes: 1048576,
   jsonBytes: 4194304,
 })

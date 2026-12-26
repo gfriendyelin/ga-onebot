@@ -13,6 +13,7 @@ import { TlvWriter } from '../../../src/qqProtocol/direct-lib/tlv'
 import { pbFirstBytes } from '../../../src/qqProtocol/direct-lib/mobile/crypto'
 import { QSIGN_LINUX_PROFILE as profile } from '../../../src/qqProtocol/direct-lib/profiles/qsign-linux'
 import { establishCommand, reportCommand } from '../../../src/qqProtocol/direct-lib/qsign/types'
+import { limits } from '../../../src/qqProtocol/direct-lib/qsign/config'
 import { getProtocol } from '../../../src/support/utils/environment'
 import { generateEcdhKeyPair } from '../../../src/qqProtocol/direct-lib/ecdh'
 import path from 'node:path'
@@ -420,7 +421,31 @@ describe('QSign with the real DirectProtocolClient', () => {
     expect(client.getSigningStatus()?.phase).toBe('online')
   })
 
-  it('recovers the same account after a 42s outage using the real reconnect timer, without QR or replay', async () => {
+  it('stays online during a 30s signer outage and resumes polling without a new session', async () => {
+    vi.useFakeTimers()
+    let down = false
+    const { client, socket, protocol, calls } = await onlineProtocol(endpoint => {
+      if (down) throw new TypeError('network unavailable')
+      return endpoint === '/healthz' ? health : endpoint === '/sign' ? signed() : empty
+    })
+    const connect = vi.spyOn(socket, 'connect')
+    try {
+      const start = calls.length
+      down = true
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(calls.slice(start).map(call => call.endpoint)).toEqual(['/healthz', '/healthz'])
+      expect(protocol.selfInfo.online).toBe(true)
+      expect(client.getSigningStatus()).toMatchObject({ phase: 'online', recoveryRequired: false, lastError: { code: 'HTTP_UNAVAILABLE' } })
+      down = false
+      await vi.advanceTimersByTimeAsync(limits.pollIntervalMs)
+      expect(calls.slice(start + 2).map(call => call.endpoint)).toEqual(['/healthz', '/channel/poll'])
+      expect(client.getSigningStatus()?.lastError).toBeUndefined()
+      expect(connect).not.toHaveBeenCalled()
+      expect(protocol['reconnectTimer']).toBeNull()
+    } finally { await protocol['stop'](); vi.useRealTimers() }
+  })
+
+  it('recovers the same account after a sustained outage using the real reconnect timer, without QR or replay', async () => {
     vi.useFakeTimers()
     let down = false
     const { client, socket, protocol, calls } = await onlineProtocol(endpoint => {
@@ -431,7 +456,7 @@ describe('QSign with the real DirectProtocolClient', () => {
     try {
       down = true
       const start = calls.length
-      await vi.advanceTimersByTimeAsync(15000)
+      await vi.advanceTimersByTimeAsync(limits.pollIntervalMs * limits.pollFailureLimit)
       expect(client.getSigningStatus()).toMatchObject({ phase: 'suspended', recoveryRequired: false })
       expect(protocol.selfInfo.online).toBe(false)
       await vi.advanceTimersByTimeAsync(42000)

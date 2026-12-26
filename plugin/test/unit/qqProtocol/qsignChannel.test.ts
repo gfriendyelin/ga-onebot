@@ -9,7 +9,7 @@ const event = (id: number, command = reportCommand) => ({ id, command, body: Buf
 const managers: ReturnType<typeof createChannelManager>[] = []
 function manager(authenticated = false) {
   const send = vi.fn<(request: ChannelSendRequest) => Promise<Buffer>>(async () => Buffer.from('reply'))
-  const complete = vi.fn(async () => [])
+  const complete = vi.fn<Parameters<typeof createChannelManager>[0]['complete']>(async () => [])
   const fail = vi.fn()
   const instance = createChannelManager({ stamp, authenticated, send, complete, fail, now: () => Date.now() })
   managers.push(instance)
@@ -112,17 +112,62 @@ describe('QSign channel scheduler', () => {
     expect(complete).not.toHaveBeenCalled()
   })
 
-  it('rejects pending overflow and never evicts completed IDs to allow replays', async () => {
+  it('rejects overflow atomically and counts only distinct pending IDs', () => {
     const { instance } = manager()
-    expect(() => instance.enqueue(Array.from({ length: 65 }, (_, index) => event(index + 1, establishCommand)))).toThrow('capacity')
+    const batch = Array.from({ length: limits.channelPending }, (_, index) => event(index + 1, establishCommand))
+    const extra = event(batch.length + 1)
+    expect(() => instance.enqueue([...batch, extra])).toThrow('capacity')
     expect(instance.pending).toBe(0)
-    instance.authenticate(Date.now() + 60000)
-    for (let offset = 0; offset < limits.channelHistory; offset += 64) {
-      instance.enqueue(Array.from({ length: 64 }, (_, index) => event(offset + index + 1)))
+    instance.enqueue(batch)
+    instance.enqueue(batch)
+    expect(() => instance.enqueue([extra])).toThrow('capacity')
+    expect(instance.pending).toBe(limits.channelPending)
+    expect(instance.deferred).toBe(limits.channelPending)
+  })
+
+  it('releases capacity before accepting callbacks from a full queue', async () => {
+    const { instance, send, complete } = manager(true)
+    complete.mockImplementationOnce(async () => [event(1), event(limits.channelPending + 1)])
+    instance.enqueue(Array.from({ length: limits.channelPending }, (_, index) => event(index + 1)))
+    await instance.drain(Date.now() + 10000)
+    expect(send).toHaveBeenCalledTimes(limits.channelPending + 1)
+    expect(instance.pending).toBe(0)
+  })
+
+  it('keeps processing after 5,000 completions and deduplicates the full recent history', async () => {
+    const { instance, send, complete, fail } = manager(true)
+    const count = limits.channelHistory + 1024
+    for (let offset = 0; offset < count; offset += limits.channelPending) {
+      const length = Math.min(limits.channelPending, count - offset)
+      instance.enqueue(Array.from({ length }, (_, index) => event(offset + index + 1)))
       await instance.drain(Date.now() + 10000)
+      expect(instance.pending).toBe(0)
     }
-    expect(() => instance.enqueue([event(limits.channelHistory + 1)])).toThrow('capacity')
-    instance.enqueue([event(1)])
+    const oldest = count - limits.channelHistory + 1
+    instance.enqueue([event(oldest), event(count)])
+    expect(() => instance.enqueue([event(count + 1), event(oldest, establishCommand)])).toThrow('identifier conflict')
+    expect(() => instance.enqueue([event(count + 1), event(oldest - 1)])).toThrow('outside replay window')
+    expect(() => instance.enqueue([event(1)])).toThrow('outside replay window')
     expect(instance.pending).toBe(0)
+    expect(send).toHaveBeenCalledTimes(count)
+    expect(complete).toHaveBeenCalledTimes(count)
+    expect(fail).not.toHaveBeenCalled()
+  })
+
+  it('retains an older active ID while newer callbacks roll the history', async () => {
+    const { instance, send, complete } = manager(true)
+    const gate = Promise.withResolvers<Buffer>()
+    send.mockImplementationOnce(() => gate.promise)
+    const last = limits.channelHistory + 2
+    complete.mockImplementation(async ({ id }) => id > 1 && id < last ? [event(id + 1)] : [])
+    instance.enqueue([event(1), event(2)])
+    await vi.waitFor(() => expect(instance.pending).toBe(1))
+    instance.enqueue([event(1)])
+    expect(() => instance.enqueue([event(1, establishCommand)])).toThrow('identifier conflict')
+    expect(() => instance.enqueue([event(2)])).toThrow('outside replay window')
+    gate.resolve(Buffer.from('reply'))
+    await instance.drain(Date.now() + 10000)
+    expect(() => instance.enqueue([event(1)])).toThrow('outside replay window')
+    expect(send).toHaveBeenCalledTimes(last)
   })
 })

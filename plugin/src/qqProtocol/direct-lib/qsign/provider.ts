@@ -116,11 +116,12 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
       throw error
     }
   }
-  const schedulePoll = () => {
+  const schedulePoll = (failures = 0) => {
     if (shutdown || phase !== 'online' || timer) return
     timer = setTimeout(async () => {
       timer = undefined
       const owner = current!
+      let nextFailures = 0
       // POLL drains the remote queue. Check connectivity with a read-only
       // request first, so an outage normally interrupts a GET, not a POST.
       const check = pollCheck = new AbortController()
@@ -132,13 +133,24 @@ export function createQSignProvider(input: unknown, options: { stateDirectory: s
         if (settleDetached(owner, events)) return
         assertCurrent(owner.stamp)
         accept(events, owner)
+        lastError = undefined
       } catch (error) {
         if (current === owner && !check.signal.aborted) {
+          // Only skip a round if no POLL could have consumed remote work.
+          // Never interrupt another POST or a callback for a missed poll.
+          if (!shutdown && phase === 'online' && error instanceof SigningError && error.retry === 'safe-before-dispatch' &&
+            (error.code === 'HTTP_UNAVAILABLE' || error.code === 'DEADLINE_EXCEEDED')) {
+            nextFailures = failures + 1
+            if (nextFailures < limits.pollFailureLimit || http!.activePost || channel!.pending) {
+              lastError = { code: error.code, message: error.message }
+              return
+            }
+          }
           failure(error instanceof SigningError ? error : new SigningError('REMOTE_STATE_UNCERTAIN', 'QSign poll failed', 'operator-recovery'))
         }
       } finally {
         if (pollCheck === check) pollCheck = undefined
-        if (current === owner) schedulePoll()
+        if (current === owner) schedulePoll(nextFailures)
       }
     }, limits.pollIntervalMs)
     timer.unref?.()
