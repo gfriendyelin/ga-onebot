@@ -70,6 +70,7 @@ const MAX_FORWARD_ARCHIVES = 16
 
 async function decodeElement(ctx: Context, data: NT.RawMessage, quoted = false, forwardState?: ForwardExpandState) {
   const buffer: h[] = []
+  const hasMarkdown = data.elements.some(e => Boolean(e.markdownElement?.content?.trim()))
   for (const v of data.elements) {
     if (v.textElement && v.textElement.atType !== NT.AtType.Unknown) {
       const { atUin, atType, content } = v.textElement
@@ -79,7 +80,7 @@ async function decodeElement(ctx: Context, data: NT.RawMessage, quoted = false, 
         buffer.push(h.at(atUin.toString(), { name: content.replace('@', '') }))
       }
     } else if (v.textElement && v.textElement.content) {
-      buffer.push(h.text(v.textElement.content))
+      if (!hasMarkdown) buffer.push(h.text(v.textElement.content))
     } else if (v.replyElement && !quoted) {
       const peer = {
         chatType: data.chatType,
